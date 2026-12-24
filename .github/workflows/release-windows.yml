@@ -163,6 +163,7 @@ jobs:
             - `SHA256SUMS.txt` — SHA-256 checksums for verifying downloads
 
             > **Note on unsigned builds:** If this release is unsigned, Windows SmartScreen may show a warning on first launch. Always verify `SHA256SUMS.txt` before running any installer.
+            > **Testing note:** Clean Windows VM installation and uninstall testing remains pending prior to declaring a stable release.
           files: |
             dist-release/*.exe
             dist-release/*.msi
