@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for main, floating widget, and live assistance windows",
+  "windows": ["main", "widget", "live"],
+  "permissions": ["core:default"]
+}

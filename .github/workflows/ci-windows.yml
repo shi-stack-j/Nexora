@@ -1,0 +1,90 @@
+name: Windows CI Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows-x64:
+    name: Test & Build Windows x64 Installers
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Install LLVM/libclang for whisper-rs bindgen
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "17"
+          cached: true
+
+      - name: Configure LIBCLANG_PATH & verify CMake
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=$env:LLVM_PATH\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          cmake --version
+          if (-not (Test-Path "$env:LLVM_PATH\bin\libclang.dll")) { throw "libclang.dll not found under $env:LLVM_PATH\bin" }
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Run Rust check
+        run: cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --target x86_64-pc-windows-msvc
+
+      - name: Run frontend unit tests
+        run: node --test src/utils/*.test.mjs
+
+      - name: Build frontend production bundle
+        run: npm run build
+
+      - name: Build Tauri Windows installers (NSIS & MSI)
+        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+
+      - name: Verify installers & generate SHA-256 checksums
+        shell: pwsh
+        run: ./scripts/verify-windows-release.ps1 -TargetTriple x86_64-pc-windows-msvc
+
+      - name: Upload Windows installers and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexora-windows-x64
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist-release/*.exe
+            dist-release/*.msi
+            dist-release/SHA256SUMS.txt

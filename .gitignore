@@ -1,0 +1,65 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Dependencies and build outputs
+node_modules
+dist
+dist-ssr
+dist-release
+*.local
+src-tauri/target
+
+# Certificates and keys
+*.pem
+*.key
+*.cer
+*.crt
+*.jks
+*.pfx
+*.p12
+
+# Local databases and data
+*.db
+*.sqlite
+*.sqlite3
+
+# Local AI models
+*.bin
+*.gguf
+
+# Audio and temporary media
+*.wav
+*.mp3
+*.m4a
+
+# Temporary, evaluation, and generated files
+*.bak
+*.tmp
+Thumbs.db
+__pycache__/
+*.pyc
+check_output.txt
+test_out.txt
+create_eval_samples.py
+src-tauri/eval/
+
+# Editor directories and files
+.vscode/
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

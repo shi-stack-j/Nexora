@@ -1,0 +1,199 @@
+/* ============================================================================
+   Nexora — Design Tokens (Cool Industrial Palette)
+   Your AI. Your Workspace. Your Control.
+   ============================================================================ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Official Nexora Brand Tokens — Cool Industrial */
+  --brand-ice-silver: #dce2e4;
+  --brand-steel-grey: #8f9aa1;
+  --brand-graphite: #38444b;
+  --brand-lime: #c8d463;
+  --brand-mark-primary: #dce2e4;
+  --brand-mark-secondary: #8f9aa1;
+  --brand-mark-bevel: #38444b;
+  --brand-wordmark: #dce2e4;
+  --brand-lime-soft: rgba(200, 212, 99, 0.14);
+  --brand-lime-border: rgba(200, 212, 99, 0.36);
+
+  /* Surfaces */
+  --bg-app: #0b0c0f;
+  --bg-sidebar: #0e1014;
+  --bg-header: rgba(11, 12, 15, 0.88);
+  --bg-surface: #13161b;
+  --bg-surface-elevated: #181c22;
+  --bg-surface-hover: #1d222a;
+  --bg-surface-active: #232933;
+  --bg-input: #0f1115;
+  --bg-overlay: rgba(4, 5, 7, 0.72);
+  --bg-tooltip: #232730;
+
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  /* Typography */
+  --text-primary: #eceef2;
+  --text-secondary: #a1a8b5;
+  --text-muted: #707887;
+  --text-faint: #4d5462;
+  --text-inverse: #0b0c0f;
+
+  /* Accent — Cool Industrial Graphite + subtle Lime Accent */
+  --accent: #c8d463;
+  --accent-hover: #d4de78;
+  --accent-active: #b6c252;
+  --accent-fg: #12181b;
+  --accent-text: #c8d463;
+  --accent-soft: rgba(200, 212, 99, 0.12);
+  --accent-border: rgba(200, 212, 99, 0.32);
+
+  /* Semantic */
+  --success: #2ea043;
+  --success-text: #56d364;
+  --success-soft: rgba(46, 160, 67, 0.12);
+  --success-border: rgba(46, 160, 67, 0.3);
+
+  --warning: #d29922;
+  --warning-text: #e3b341;
+  --warning-soft: rgba(210, 153, 34, 0.12);
+  --warning-border: rgba(210, 153, 34, 0.3);
+
+  --danger: #da3633;
+  --danger-hover: #e54845;
+  --danger-text: #ff7b72;
+  --danger-soft: rgba(218, 54, 51, 0.12);
+  --danger-border: rgba(218, 54, 51, 0.3);
+
+  --info-text: #79b8ff;
+  --info-soft: rgba(56, 139, 253, 0.12);
+  --info-border: rgba(56, 139, 253, 0.28);
+
+  /* Shadows */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.6);
+
+  /* Focus ring */
+  --focus-ring: 0 0 0 2px var(--bg-app), 0 0 0 4px rgba(200, 212, 99, 0.48);
+
+  /* Font stacks */
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Type scale */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-full: 9999px;
+
+  /* Spacing & Sizing */
+  --sidebar-width: 248px;
+  --header-height: 52px;
+  --space-page: 28px;
+  --space-card: 20px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+  --duration: 180ms;
+  --duration-slow: 260ms;
+
+  /* Z-index layers */
+  --z-header: 20;
+  --z-sidebar: 40;
+  --z-dropdown: 60;
+  --z-modal: 80;
+  --z-tooltip: 90;
+  --z-toast: 100;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Official Nexora Brand Tokens — Light variant */
+  --brand-ice-silver: #dce2e4;
+  --brand-steel-grey: #8f9aa1;
+  --brand-graphite: #38444b;
+  --brand-lime: #c8d463;
+  --brand-mark-primary: #38444b;
+  --brand-mark-secondary: #8f9aa1;
+  --brand-mark-bevel: #263036;
+  --brand-wordmark: #263036;
+  --brand-lime-soft: rgba(154, 168, 54, 0.14);
+  --brand-lime-border: rgba(154, 168, 54, 0.38);
+
+  --bg-app: #f7f8fa;
+  --bg-sidebar: #f0f2f5;
+  --bg-header: rgba(247, 248, 250, 0.9);
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-hover: #f3f4f7;
+  --bg-surface-active: #eaecf1;
+  --bg-input: #ffffff;
+  --bg-overlay: rgba(15, 23, 42, 0.36);
+  --bg-tooltip: #1f2329;
+
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-default: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.18);
+
+  --text-primary: #14171d;
+  --text-secondary: #4a5260;
+  --text-muted: #6e7787;
+  --text-faint: #98a1b2;
+  --text-inverse: #ffffff;
+
+  --accent: #6c7a24;
+  --accent-hover: #5c681e;
+  --accent-active: #4c5618;
+  --accent-fg: #ffffff;
+  --accent-text: #59651c;
+  --accent-soft: rgba(154, 168, 54, 0.12);
+  --accent-border: rgba(154, 168, 54, 0.34);
+
+  --success-text: #1a7f37;
+  --success-soft: rgba(46, 160, 67, 0.1);
+  --success-border: rgba(46, 160, 67, 0.28);
+
+  --warning-text: #9a6700;
+  --warning-soft: rgba(210, 153, 34, 0.12);
+  --warning-border: rgba(210, 153, 34, 0.3);
+
+  --danger-text: #cf222e;
+  --danger-soft: rgba(218, 54, 51, 0.08);
+  --danger-border: rgba(218, 54, 51, 0.25);
+
+  --info-text: #0969da;
+  --info-soft: rgba(56, 139, 253, 0.1);
+  --info-border: rgba(56, 139, 253, 0.26);
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.1);
+  --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+
+  --focus-ring: 0 0 0 2px var(--bg-app), 0 0 0 4px rgba(108, 122, 36, 0.42);
+}
+
+[data-density="compact"] {
+  --header-height: 44px;
+  --space-page: 18px;
+  --space-card: 14px;
+}

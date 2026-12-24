@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 112" fill="none" role="img" aria-label="Nexora">
+  <g transform="translate(8 8) scale(0.75)">
+    <path d="M22 104V26c0-4.418 3.582-8 8-8h14c4.418 0 8 3.582 8 8v78c0 4.418-3.582 8-8 8H30c-4.418 0-8-3.582-8-8Z" fill="#8F9AA1"/>
+    <path d="M76 26c0-4.418 3.582-8 8-8h14c4.418 0 8 3.582 8 8v76c0 4.418-3.582 8-8 8H84c-4.418 0-8-3.582-8-8V26Z" fill="#38444B"/>
+    <path d="M30 18h14.5L98 102c1.9 3 0.2 8-3.8 8H80.5L26 26c-1.9-3-0.2-8 4-8Z" fill="#38444B"/>
+    <path d="M52 54l24 38V68L52 30v24Z" fill="#1E252A" opacity="0.45"/>
+    <path d="M90 18h8c4.418 0 8 3.582 8 8v10L90 18Z" fill="#C8D463"/>
+  </g>
+  <text x="118" y="68" font-family="Inter, Segoe UI Variable, Segoe UI, system-ui, sans-serif" font-size="50" font-weight="600" letter-spacing="0.11em" fill="#222B31">NEXORA</text>
+  <rect x="119" y="80" width="28" height="3" rx="1.5" fill="#9AA836"/>
+</svg>

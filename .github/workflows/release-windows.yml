@@ -1,0 +1,169 @@
+name: Release Windows Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version tag label (e.g., v1.0.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows-x64:
+    name: Build & Draft Windows x64 Release
+    runs-on: windows-latest
+    timeout-minutes: 50
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - name: Install LLVM/libclang for whisper-rs bindgen
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "17"
+          cached: true
+
+      - name: Configure LIBCLANG_PATH & verify CMake
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=$env:LLVM_PATH\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          cmake --version
+          if (-not (Test-Path "$env:LLVM_PATH\bin\libclang.dll")) { throw "libclang.dll not found under $env:LLVM_PATH\bin" }
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify Rust formatting
+        run: cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Run Rust check
+        run: cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --target x86_64-pc-windows-msvc
+
+      - name: Run frontend unit tests
+        run: node --test src/utils/*.test.mjs
+
+      - name: Build frontend production bundle
+        run: npm run build
+
+      - name: Check optional Windows code signing configuration
+        id: signing
+        shell: pwsh
+        env:
+          HAS_SIGNING: ${{ secrets.WINDOWS_CERT_THUMBPRINT != '' && secrets.WINDOWS_TIMESTAMP_URL != '' }}
+        run: |
+          if ($env:HAS_SIGNING -eq 'true') {
+            "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "status=Signed release build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "status=Unsigned beta build (no signing certificate configured)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Build Tauri Windows installers (NSIS & MSI)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERT_THUMBPRINT }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $argsList = @("tauri", "build", "--target", "x86_64-pc-windows-msvc", "--bundles", "nsis,msi")
+          $pfxPath = $null
+          $cfgPath = $null
+          try {
+            if ($env:WINDOWS_CERT_THUMBPRINT -and $env:WINDOWS_TIMESTAMP_URL) {
+              if ($env:WINDOWS_CERTIFICATE_BASE64) {
+                $pfxPath = Join-Path $env:RUNNER_TEMP "nexora-signing.pfx"
+                [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+                $pwd = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+                Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation "Cert:\CurrentUser\My" -Password $pwd | Out-Null
+              }
+              $cfgPath = Join-Path $env:RUNNER_TEMP "tauri-sign-override.json"
+              @{
+                bundle = @{
+                  windows = @{
+                    certificateThumbprint = $env:WINDOWS_CERT_THUMBPRINT
+                    timestampUrl = $env:WINDOWS_TIMESTAMP_URL
+                    tsp = $true
+                  }
+                }
+              } | ConvertTo-Json -Depth 5 | Set-Content -Path $cfgPath -Encoding utf8
+              $argsList += @("--config", $cfgPath)
+            }
+            npx @argsList
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($pfxPath -and (Test-Path $pfxPath)) { Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue }
+            if ($cfgPath -and (Test-Path $cfgPath)) { Remove-Item $cfgPath -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Verify installers & generate SHA-256 checksums
+        shell: pwsh
+        run: ./scripts/verify-windows-release.ps1 -TargetTriple x86_64-pc-windows-msvc
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexora-windows-x64-release
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            dist-release/*.exe
+            dist-release/*.msi
+            dist-release/SHA256SUMS.txt
+
+      - name: Create Draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: true
+          generate_release_notes: true
+          name: "Nexora ${{ github.ref_name }} (Windows x64)"
+          body: |
+            ## Nexora ${{ github.ref_name }} — Windows x64
+
+            **Tagline:** Your AI. Your Workspace. Your Control.
+            **Platform:** Windows 10/11 (x64)
+            **Signing Status:** ${{ steps.signing.outputs.status }}
+
+            ### Installers
+            - `Nexora_x64-setup.exe` — Recommended per-user NSIS installer (Start Menu & optional Desktop shortcut)
+            - `Nexora_*.msi` — Windows Installer package for managed deployments
+            - `SHA256SUMS.txt` — SHA-256 checksums for verifying downloads
+
+            > **Note on unsigned builds:** If this release is unsigned, Windows SmartScreen may show a warning on first launch. Always verify `SHA256SUMS.txt` before running any installer.
+          files: |
+            dist-release/*.exe
+            dist-release/*.msi
+            dist-release/SHA256SUMS.txt
