@@ -23,7 +23,7 @@
   <strong>License:</strong> <a href="LICENSE">MIT</a>
 </p>
 
-> **Pre-Release Notice:** No GitHub Releases, signed installers, or pre-built `.exe`/`.msi` binaries have been published yet. Windows packaging (`nsis` and `msi`) and GitHub Actions workflows are configured in this repository, awaiting the first public repository push and CI build.
+> **Pre-Release Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora) and [Windows CI Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) successfully generated unsigned **CI artifacts** (`Nexora_x64-setup.exe`, `Nexora_0.1.0_x64_en-US.msi`, and `SHA256SUMS.txt`). However, **no version tag or official GitHub Release has been published yet** (CI artifacts are temporary build outputs distinct from published releases). The unsigned NSIS installer installation and launch were manually tested on Windows 11; the MSI installation, application testing, and uninstallation were manually tested on Windows 11 (with existing user data preserved). Clean Windows VM testing remains pending.
 
 ---
 
@@ -214,8 +214,8 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 | Profile & context injection (`PDF`, `DOCX`, `TXT`) | Implemented & locally tested | Pure-Rust parsing (`flate2`, `quick-xml`, `encoding_rs`) + unit tests |
 | Shared Markdown & math renderer | Implemented & unit-tested | 40/40 frontend tests pass |
 | NSIS (`.exe`) & WiX (`.msi`) bundling config | Structurally configured | `src-tauri/tauri.conf.json`, `scripts/verify-windows-release.ps1` |
-| GitHub Actions CI & draft release workflows | Structurally configured | `.github/workflows/*.yml`; never executed yet (no remote pushed) |
-| Signed / published `.exe` & `.msi` installers | Not yet built / not verified | Unsigned beta planned first; clean-VM install test pending |
+| GitHub Actions CI & draft release workflows | CI verified; release workflow configured | [`ci-windows.yml` Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) passed; `release-windows.yml` not yet triggered (no tag pushed) |
+| Unsigned `.exe` & `.msi` installers | CI-built, checksum-verified & manually tested; not published | NSIS EXE install & launch and MSI install, app testing & uninstall manually tested on Windows 11 (user data preserved); no GitHub Release or version tag published yet; clean-VM test pending |
 | Automatic in-app updates | Not implemented | Manual downloads from GitHub Releases planned |
 | macOS / Linux support | Not implemented | Windows 10/11 x64 only |
 
@@ -223,7 +223,7 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 
 ## Windows Installation Instructions
 
-> **Not yet published:** Downloadable installers are **not yet available** because no GitHub repository or release has been created yet. Once the first release is published, the expected user journey is documented in full in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
+> **Pre-Release Status:** No official GitHub Release or version tag has been published yet. Temporary unsigned CI-generated installers exist on [Windows CI Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) (separate from published releases); NSIS EXE installation and launch and MSI installation, application testing, and uninstallation were manually tested on Windows 11 (user data preserved), while clean-VM verification remains pending. Once an official release is published, the expected user journey is documented in full in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
 
 1. Download `Nexora_x64-setup.exe` (recommended per-user installer) or `Nexora_<version>_x64_en-US.msi` from the official GitHub Releases page, along with `SHA256SUMS.txt`.
 2. Verify the SHA-256 hash in PowerShell (`Get-FileHash .\Nexora_x64-setup.exe -Algorithm SHA256`).
