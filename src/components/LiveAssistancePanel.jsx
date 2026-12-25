@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { BrandMark } from "./BrandLogo";
 import { useOverlayBridge } from "../hooks/useOverlayBridge";
+import { usePointerWindowDrag } from "../hooks/usePointerWindowDrag";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import {
   DEFAULT_LIVE_TRANSPARENCY,
@@ -42,7 +43,6 @@ import {
   focusMainWindow,
   hideLivePanel,
   minimizeCurrentWindow,
-  startWindowDrag,
 } from "../services/tauri";
 
 const QUICK_ACTIONS = [
@@ -332,11 +332,7 @@ export function LiveAssistancePanel() {
     }
   };
 
-  const handleDragStart = (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    startWindowDrag().catch(() => {});
-  };
+  const dragHandlers = usePointerWindowDrag();
 
   const handleInputKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -356,7 +352,7 @@ export function LiveAssistancePanel() {
           <button
             type="button"
             className="ow-grip"
-            onMouseDown={handleDragStart}
+            {...dragHandlers}
             aria-label="Drag Live Assistance panel"
             title="Drag to move"
           >
@@ -375,7 +371,7 @@ export function LiveAssistancePanel() {
             <span className="ow-brand-text">Live Assistance</span>
           </button>
 
-          <div className="ol-header-drag" onMouseDown={handleDragStart} />
+          <div className="ol-header-drag" {...dragHandlers} />
 
           {/* Audio indicators + shared session timer */}
           <div className="ow-audio-status">
@@ -738,6 +734,11 @@ export function LiveAssistancePanel() {
                       aria-label="Merged transcript draft"
                       placeholder="Edit combined text…"
                       className="ol-merge-textarea"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      writingsuggestions="false"
                     />
                     {mergeError && (
                       <div className="ol-merge-error" role="alert">
@@ -918,6 +919,7 @@ export function LiveAssistancePanel() {
         {/* Bottom-anchored Ask AI Composer */}
         <form
           className="ol-composer"
+          autoComplete="off"
           onSubmit={(e) => {
             e.preventDefault();
             handleSend();
@@ -936,6 +938,11 @@ export function LiveAssistancePanel() {
             placeholder="Ask anything about this conversation…"
             aria-label="Ask AI about the current conversation"
             className="ol-composer__input"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            writingsuggestions="false"
           />
 
           <div className="ol-composer__right">

@@ -22,6 +22,11 @@ export function Textarea({
       <textarea
         id={areaId}
         className={`ui-textarea ${error ? "ui-textarea--error" : ""} ${className}`}
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        writingsuggestions="false"
         {...props}
       />
       {error ? (

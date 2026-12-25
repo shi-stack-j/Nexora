@@ -184,10 +184,26 @@ html[data-window-mode="live"] #root {
   transition: all 140ms ease;
 }
 
+button.ow-indicator:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.8);
+}
+
+button.ow-indicator:disabled {
+  opacity: 0.45;
+}
+
 .ow-indicator--live {
   background: rgba(46, 160, 67, 0.16);
   border-color: rgba(86, 211, 100, 0.4);
   color: #56d364;
+}
+
+button.ow-indicator--live:hover:not(:disabled) {
+  background: rgba(46, 160, 67, 0.26);
+  border-color: rgba(86, 211, 100, 0.58);
+  color: #7ee787;
 }
 
 .ow-drag-spacer {

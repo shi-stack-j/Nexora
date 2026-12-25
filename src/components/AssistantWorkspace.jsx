@@ -244,7 +244,7 @@ export function AssistantWorkspace() {
 
       {/* Composer */}
       <div className="composer-area">
-        <form className="composer" onSubmit={handleSubmit}>
+        <form className="composer" autoComplete="off" onSubmit={handleSubmit}>
           <label htmlFor="assistant-composer" className="sr-only">
             Message input
           </label>
@@ -257,6 +257,11 @@ export function AssistantWorkspace() {
             onKeyDown={handleKeyDown}
             placeholder="Write a prompt for your current session…"
             className="composer__input"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            writingsuggestions="false"
           />
 
           <div className="composer__bar">

@@ -12,7 +12,9 @@ import {
   saveConversationMessages,
   setLiveTransparency,
   startLlmStream,
+  toggleMicCapture,
   toggleSessionCapture,
+  toggleSystemAudioCapture,
 } from "../services/tauri";
 import {
   DEFAULT_LIVE_TRANSPARENCY,
@@ -93,6 +95,8 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     privacy_applied: false,
   });
   const [sessionBusy, setSessionBusy] = useState(false);
+  const [micBusy, setMicBusy] = useState(false);
+  const [systemBusy, setSystemBusy] = useState(false);
   const [actionError, setActionError] = useState(null);
 
   // Real-time transcript & LLM state (shared live across main, live, and widget)
@@ -553,6 +557,36 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     }
   }, []);
 
+  const toggleMic = useCallback(async () => {
+    setMicBusy(true);
+    setActionError(null);
+    try {
+      const nextOverlay = await toggleMicCapture();
+      if (nextOverlay) setOverlayState(nextOverlay);
+      const st = await getAudioCaptureStatus();
+      if (st) setCaptureStatus(st);
+    } catch (err) {
+      setActionError(err?.message || String(err));
+    } finally {
+      setMicBusy(false);
+    }
+  }, []);
+
+  const toggleSystemAudio = useCallback(async () => {
+    setSystemBusy(true);
+    setActionError(null);
+    try {
+      const nextOverlay = await toggleSystemAudioCapture();
+      if (nextOverlay) setOverlayState(nextOverlay);
+      const st = await getAudioCaptureStatus();
+      if (st) setCaptureStatus(st);
+    } catch (err) {
+      setActionError(err?.message || String(err));
+    } finally {
+      setSystemBusy(false);
+    }
+  }, []);
+
   const sendQuestion = useCallback(
     async (rawText, { label } = {}) => {
       const trimmed = String(rawText || "").trim();
@@ -750,10 +784,14 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     systemAudioActive: Boolean(captureStatus.system_audio_active),
     sessionActive,
     sessionBusy,
+    micBusy,
+    systemBusy,
     sessionStartedAtMs: overlayState.session_started_at_ms || 0,
     privacyApplied: Boolean(overlayState.privacy_applied),
     actionError: actionError || captureStatus.error,
     toggleSession,
+    toggleMic,
+    toggleSystemAudio,
     transcripts,
     latestSegment: transcripts.length > 0 ? transcripts[transcripts.length - 1] : null,
     transcriptionState,

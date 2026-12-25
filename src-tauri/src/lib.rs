@@ -156,10 +156,14 @@ pub fn run() {
             commands::windows::toggle_live_panel_command,
             commands::windows::focus_main_window_command,
             commands::windows::start_window_drag_command,
+            commands::windows::get_window_outer_position_command,
+            commands::windows::set_window_outer_position_command,
             commands::windows::minimize_current_window_command,
             commands::windows::set_session_timer_command,
             commands::windows::get_overlay_session_state_command,
             commands::windows::toggle_session_capture_command,
+            commands::windows::toggle_mic_capture_command,
+            commands::windows::toggle_system_audio_capture_command,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

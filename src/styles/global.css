@@ -187,3 +187,40 @@ kbd.kbd {
   border: 1px solid var(--border-default);
   border-radius: var(--radius-xs);
 }
+
+/* Enforce a consistent standard arrow mouse cursor across all WebView content
+   (main window, Floating Widget, and Live Assistance). Preserves normal typing,
+   text selection, keyboard navigation, dragging, and the blinking insertion caret. */
+*,
+*::before,
+*::after,
+button,
+a,
+input,
+textarea,
+select,
+label,
+[role="button"],
+button:hover,
+button:focus,
+button:active,
+button:disabled,
+input:hover,
+input:focus,
+input:disabled,
+textarea:hover,
+textarea:focus,
+textarea:disabled,
+select:hover,
+select:focus,
+select:disabled,
+a:hover,
+a:focus,
+a:active,
+input::-webkit-slider-thumb,
+input::-webkit-slider-thumb:hover,
+input::-webkit-slider-thumb:active,
+input::file-selector-button,
+input::file-selector-button:hover {
+  cursor: default !important;
+}

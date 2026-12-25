@@ -2,7 +2,7 @@
 
 **Nexora** — *Your AI. Your Workspace. Your Control.*
 
-> **Pre-Release Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora) and unsigned **CI-generated artifacts** (`Nexora_x64-setup.exe`, `Nexora_0.1.0_x64_en-US.msi`, `SHA256SUMS.txt`) have been built by [Windows CI Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) (checksums verified; NSIS EXE installation and launch manually tested on Windows 11; MSI installation, application testing, and uninstallation manually tested on Windows 11 with user data preserved; clean Windows VM testing remains pending). **No version tag or official GitHub Release has been published yet** — CI artifacts are temporary build outputs, not published releases. The steps below describe the expected end-user flow once an official release is published.
+> **Beta Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora), with unsigned beta installers published on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases) (`v0.1.0` manually tested for NSIS install/launch and MSI install/app/uninstall on Windows 11 with user data preserved; clean Windows VM testing remains pending). Download only from the official GitHub Releases page and verify `SHA256SUMS.txt`.
 
 ## System Requirements
 

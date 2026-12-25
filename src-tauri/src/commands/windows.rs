@@ -182,6 +182,62 @@ pub async fn toggle_live_panel_command(
     Ok(visible)
 }
 
+async fn flush_and_stop_pipeline(app: &AppHandle, tx_state: &AppState) {
+    if tx_state.pipeline_phase() == PipelinePhase::Running {
+        let _ = app.emit(
+            "transcription-status",
+            serde_json::json!({ "state": "finalizing" }),
+        );
+        let tx_handle = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let s = tx_handle.state::<AppState>();
+            let _ = s.stop_pipeline_workers();
+        })
+        .await;
+        let segments_total = tx_state
+            .whisper_segments_emitted
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let _ = app.emit(
+            "transcription-status",
+            serde_json::json!({ "state": "stopped", "segments_total": segments_total }),
+        );
+        let _ = app.emit(
+            "transcription-finalized",
+            serde_json::json!({ "segments_total": segments_total, "ok": true }),
+        );
+    }
+}
+
+fn maybe_start_live_pipeline(app: &AppHandle, tx_state: &AppState) {
+    let engine_loaded = tx_state.engine.lock().ok().is_some_and(|g| g.is_some());
+    if engine_loaded && tx_state.pipeline_phase() == PipelinePhase::Idle {
+        let lang = tx_state.active_language.lock().ok().and_then(|g| g.clone());
+        if let Err(err) = start_pipeline_for_app(app, tx_state, lang) {
+            tracing::warn!(error = %err, "Could not auto-start live transcription pipeline");
+        }
+    }
+}
+
+fn configured_audio_device(storage: &StorageState, is_mic: bool) -> Option<String> {
+    storage
+        .stores()
+        .ok()
+        .and_then(|s| s.settings.load().ok())
+        .and_then(|res| {
+            let raw = if is_mic {
+                res.settings.selected_mic
+            } else {
+                res.settings.selected_system_device
+            };
+            let trimmed = raw?.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+}
+
 #[tauri::command]
 pub async fn toggle_session_capture_command(
     app: AppHandle,
@@ -190,31 +246,7 @@ pub async fn toggle_session_capture_command(
 ) -> Result<OverlaySessionState, String> {
     let status = AudioManager::get_status();
     if status.mic_active || status.system_audio_active {
-        // Flush pending speech cleanly before stopping capture devices.
-        if tx_state.pipeline_phase() == PipelinePhase::Running {
-            let app_clone = app.clone();
-            let _ = app_clone.emit(
-                "transcription-status",
-                serde_json::json!({ "state": "finalizing" }),
-            );
-            let tx_handle = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                let s = tx_handle.state::<AppState>();
-                let _ = s.stop_pipeline_workers();
-            })
-            .await;
-            let segments_total = tx_state
-                .whisper_segments_emitted
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let _ = app.emit(
-                "transcription-status",
-                serde_json::json!({ "state": "stopped", "segments_total": segments_total }),
-            );
-            let _ = app.emit(
-                "transcription-finalized",
-                serde_json::json!({ "segments_total": segments_total, "ok": true }),
-            );
-        }
+        flush_and_stop_pipeline(&app, &tx_state).await;
         AudioManager::stop_all()?;
         state.set_session_active(false);
     } else {
@@ -235,17 +267,106 @@ pub async fn toggle_session_capture_command(
         }
         // If Whisper engine is already loaded, start true live transcription immediately
         // so the user never has to click a second hidden button from the floating widget.
-        let engine_loaded = tx_state.engine.lock().ok().is_some_and(|g| g.is_some());
-        if any_started && engine_loaded && tx_state.pipeline_phase() == PipelinePhase::Idle {
-            let lang = tx_state.active_language.lock().ok().and_then(|g| g.clone());
-            if let Err(err) = start_pipeline_for_app(&app, &tx_state, lang) {
-                tracing::warn!(error = %err, "Could not auto-start live transcription pipeline");
-            }
+        if any_started {
+            maybe_start_live_pipeline(&app, &tx_state);
         }
     }
     let snapshot = state.overlay_session_state(&app);
     emit_overlay_state(&app, &state);
     Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn toggle_mic_capture_command(
+    app: AppHandle,
+    state: State<'_, WindowsState>,
+    tx_state: State<'_, AppState>,
+    storage: State<'_, StorageState>,
+) -> Result<OverlaySessionState, String> {
+    let status = AudioManager::get_status();
+    if status.mic_active {
+        if !status.system_audio_active {
+            // Turning off the last active source cleanly flushes trailing speech.
+            flush_and_stop_pipeline(&app, &tx_state).await;
+            AudioManager::stop_microphone()?;
+            AudioManager::clear_all_pcm_sinks();
+            state.set_session_active(false);
+        } else {
+            // Keep system audio and the live Whisper pipeline running uninterrupted.
+            AudioManager::stop_microphone()?;
+        }
+    } else {
+        let device = configured_audio_device(&storage, true);
+        if let Err(err) = AudioManager::start_microphone(device.clone()) {
+            // Fall back to system default only if a saved device name is no longer present.
+            if device.is_some() && err.contains("not found") {
+                AudioManager::start_microphone(None)?;
+            } else {
+                return Err(err);
+            }
+        }
+        state.set_session_active(true);
+        maybe_start_live_pipeline(&app, &tx_state);
+    }
+    let snapshot = state.overlay_session_state(&app);
+    emit_overlay_state(&app, &state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn toggle_system_audio_capture_command(
+    app: AppHandle,
+    state: State<'_, WindowsState>,
+    tx_state: State<'_, AppState>,
+    storage: State<'_, StorageState>,
+) -> Result<OverlaySessionState, String> {
+    let status = AudioManager::get_status();
+    if status.system_audio_active {
+        if !status.mic_active {
+            // Turning off the last active source cleanly flushes trailing speech.
+            flush_and_stop_pipeline(&app, &tx_state).await;
+            AudioManager::stop_system_audio()?;
+            AudioManager::clear_all_pcm_sinks();
+            state.set_session_active(false);
+        } else {
+            // Keep microphone capture and the live Whisper pipeline running uninterrupted.
+            AudioManager::stop_system_audio()?;
+        }
+    } else {
+        let device = configured_audio_device(&storage, false);
+        if let Err(err) = AudioManager::start_system_audio(device.clone()) {
+            if device.is_some() && err.contains("not found") {
+                AudioManager::start_system_audio(None)?;
+            } else {
+                return Err(err);
+            }
+        }
+        state.set_session_active(true);
+        maybe_start_live_pipeline(&app, &tx_state);
+    }
+    let snapshot = state.overlay_session_state(&app);
+    emit_overlay_state(&app, &state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn get_window_outer_position_command(window: WebviewWindow) -> Result<(i32, i32, f64), String> {
+    let pos = window
+        .outer_position()
+        .map_err(|e| format!("Failed to read window position: {}", e))?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    Ok((pos.x, pos.y, scale))
+}
+
+#[tauri::command]
+pub fn set_window_outer_position_command(
+    window: WebviewWindow,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    window
+        .set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|e| format!("Failed to move window: {}", e))
 }
 
 #[tauri::command]

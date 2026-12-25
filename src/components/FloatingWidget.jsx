@@ -12,10 +12,10 @@ import {
 } from "lucide-react";
 import { BrandMark } from "./BrandLogo";
 import { useOverlayBridge } from "../hooks/useOverlayBridge";
+import { usePointerWindowDrag } from "../hooks/usePointerWindowDrag";
 import {
   focusMainWindow,
   hideWidgetWindow,
-  startWindowDrag,
   toggleLivePanel,
 } from "../services/tauri";
 
@@ -35,13 +35,18 @@ export function FloatingWidget() {
     systemAudioActive,
     sessionActive,
     sessionBusy,
+    micBusy,
+    systemBusy,
     sessionStartedAtMs,
     actionError,
     toggleSession,
+    toggleMic,
+    toggleSystemAudio,
     latestSegment,
     transcriptionState,
   } = useOverlayBridge({ withAssistant: false });
 
+  const dragHandlers = usePointerWindowDrag();
   const [elapsedLabel, setElapsedLabel] = useState(() => formatDuration(sessionStartedAtMs));
 
   useEffect(() => {
@@ -52,12 +57,6 @@ export function FloatingWidget() {
     }, 1000);
     return () => clearInterval(timer);
   }, [sessionActive, sessionStartedAtMs]);
-
-  const handleDragStart = (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    startWindowDrag().catch(() => {});
-  };
 
   return (
     <div className="ow-root">
@@ -71,7 +70,7 @@ export function FloatingWidget() {
         <button
           type="button"
           className="ow-grip"
-          onMouseDown={handleDragStart}
+          {...dragHandlers}
           aria-label="Drag floating widget"
           title="Drag to move"
         >
@@ -93,29 +92,45 @@ export function FloatingWidget() {
 
         <span className="ow-sep" aria-hidden="true" />
 
-        {/* Live hardware capture indicators */}
-        <div className="ow-audio-status" role="group" aria-label="Live audio capture status">
-          <span
+        {/* Existing microphone & speaker buttons — independent ON/OFF capture toggles */}
+        <div className="ow-audio-status" role="group" aria-label="Independent audio capture controls">
+          <button
+            type="button"
+            disabled={micBusy || sessionBusy}
+            aria-pressed={micActive}
+            onClick={toggleMic}
             className={`ow-indicator ${micActive ? "ow-indicator--live" : ""}`}
-            title={micActive ? "Microphone capturing" : "Microphone off"}
-            aria-label={micActive ? "Microphone capturing" : "Microphone off"}
+            title={
+              micActive
+                ? "Microphone ON — click to turn off"
+                : "Microphone OFF — click to turn on"
+            }
+            aria-label={micActive ? "Turn microphone off" : "Turn microphone on"}
           >
             {micActive ? <Mic size={12} strokeWidth={2} /> : <MicOff size={12} strokeWidth={1.9} />}
-          </span>
-          <span
+          </button>
+          <button
+            type="button"
+            disabled={systemBusy || sessionBusy}
+            aria-pressed={systemAudioActive}
+            onClick={toggleSystemAudio}
             className={`ow-indicator ${systemAudioActive ? "ow-indicator--live" : ""}`}
-            title={systemAudioActive ? "System audio capturing" : "System audio off"}
-            aria-label={systemAudioActive ? "System audio capturing" : "System audio off"}
+            title={
+              systemAudioActive
+                ? "System audio ON — click to turn off"
+                : "System audio OFF — click to turn on"
+            }
+            aria-label={systemAudioActive ? "Turn system audio off" : "Turn system audio on"}
           >
             {systemAudioActive ? (
               <Volume2 size={12} strokeWidth={2} />
             ) : (
               <VolumeX size={12} strokeWidth={1.9} />
             )}
-          </span>
+          </button>
         </div>
 
-        <div className="ow-drag-spacer" onMouseDown={handleDragStart} />
+        <div className="ow-drag-spacer" {...dragHandlers} />
 
         {/* Session Start / Active Timer Stop Pill (Cluely-style primary action) */}
         <button

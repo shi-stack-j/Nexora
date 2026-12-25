@@ -228,6 +228,14 @@ export async function startWindowDrag() {
   return invoke("start_window_drag_command");
 }
 
+export async function getWindowOuterPosition() {
+  return invoke("get_window_outer_position_command");
+}
+
+export async function setWindowOuterPosition(x, y) {
+  return invoke("set_window_outer_position_command", { x, y });
+}
+
 export async function minimizeCurrentWindow() {
   return invoke("minimize_current_window_command");
 }
@@ -242,6 +250,14 @@ export async function getOverlaySessionState() {
 
 export async function toggleSessionCapture() {
   return invoke("toggle_session_capture_command");
+}
+
+export async function toggleMicCapture() {
+  return invoke("toggle_mic_capture_command");
+}
+
+export async function toggleSystemAudioCapture() {
+  return invoke("toggle_system_audio_capture_command");
 }
 
 // Profile & Context Management commands

@@ -40,7 +40,17 @@ export function Input({
             <LeadingIcon size={14} strokeWidth={1.85} aria-hidden="true" />
           </span>
         )}
-        <input id={inputId} type={type} className={inputClasses} {...props} />
+        <input
+          id={inputId}
+          type={type}
+          className={inputClasses}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          writingsuggestions="false"
+          {...props}
+        />
         {trailing && <span className="ui-input__trailing">{trailing}</span>}
       </div>
       {error ? (

@@ -150,6 +150,7 @@ export function Sidebar() {
                     {isEditing ? (
                       <form
                         className="sidebar__history-rename"
+                        autoComplete="off"
                         onSubmit={(e) => {
                           e.preventDefault();
                           commitRename(session.id);
@@ -165,6 +166,11 @@ export function Sidebar() {
                           autoFocus
                           aria-label="Conversation title"
                           className="sidebar__history-input"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          writingsuggestions="false"
                         />
                         <IconButton
                           type="submit"
@@ -282,7 +288,7 @@ export function Sidebar() {
           </div>
           <div className="sidebar__meta">
             <span>Saved locally</span>
-            <span className="mono">v{appStatus?.version || "0.1.0"}</span>
+            <span className="mono">v{appStatus?.version || "0.1.1"}</span>
           </div>
         </div>
       </aside>

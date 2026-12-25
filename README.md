@@ -18,12 +18,12 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Pre-release source repository (v0.1.0) &bull;
+  <strong>Status:</strong> Beta (v0.1.1) &bull;
   <strong>Platform:</strong> Windows 10/11 (x64) &bull;
   <strong>License:</strong> <a href="LICENSE">MIT</a>
 </p>
 
-> **Pre-Release Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora) and [Windows CI Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) successfully generated unsigned **CI artifacts** (`Nexora_x64-setup.exe`, `Nexora_0.1.0_x64_en-US.msi`, and `SHA256SUMS.txt`). However, **no version tag or official GitHub Release has been published yet** (CI artifacts are temporary build outputs distinct from published releases). The unsigned NSIS installer installation and launch were manually tested on Windows 11; the MSI installation, application testing, and uninstallation were manually tested on Windows 11 (with existing user data preserved). Clean Windows VM testing remains pending.
+> **Beta Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** is published as a prerelease at [Releases](https://github.com/shi-stack-j/Nexora/releases/tag/v0.1.0) (unsigned installers; Windows 11 manual NSIS/MSI install & uninstall tested, clean Windows VM testing still pending). **v0.1.1 Beta** adds visual privacy polish (consistent arrow cursor, WebView typing-suggestion suppression, direct pointer dragging for Floating Widget & Live Assistance to avoid Windows `SC_MOVE` wireframe outlines when `DragFullWindows = 0`) and independent microphone & system audio toggles using the existing Floating Widget buttons. Windows system-wide hardware-keyboard text prediction (`EnableHwkbTextPrediction`) is **not** modified by Nexora.
 
 ---
 
@@ -214,8 +214,8 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 | Profile & context injection (`PDF`, `DOCX`, `TXT`) | Implemented & locally tested | Pure-Rust parsing (`flate2`, `quick-xml`, `encoding_rs`) + unit tests |
 | Shared Markdown & math renderer | Implemented & unit-tested | 40/40 frontend tests pass |
 | NSIS (`.exe`) & WiX (`.msi`) bundling config | Structurally configured | `src-tauri/tauri.conf.json`, `scripts/verify-windows-release.ps1` |
-| GitHub Actions CI & draft release workflows | CI verified; release workflow configured | [`ci-windows.yml` Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) passed; `release-windows.yml` not yet triggered (no tag pushed) |
-| Unsigned `.exe` & `.msi` installers | CI-built, checksum-verified & manually tested; not published | NSIS EXE install & launch and MSI install, app testing & uninstall manually tested on Windows 11 (user data preserved); no GitHub Release or version tag published yet; clean-VM test pending |
+| GitHub Actions CI & draft release workflows | CI & release workflow verified | `ci-windows.yml` and `release-windows.yml` both passed for `v0.1.0` |
+| Unsigned `.exe` & `.msi` installers | Published beta (`v0.1.0`); `v0.1.1` prepared | NSIS EXE install & launch and MSI install, app testing & uninstall manually tested on Windows 11 (`v0.1.0`, user data preserved); clean-VM test pending |
 | Automatic in-app updates | Not implemented | Manual downloads from GitHub Releases planned |
 | macOS / Linux support | Not implemented | Windows 10/11 x64 only |
 
@@ -223,7 +223,7 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 
 ## Windows Installation Instructions
 
-> **Pre-Release Status:** No official GitHub Release or version tag has been published yet. Temporary unsigned CI-generated installers exist on [Windows CI Run #1](https://github.com/shi-stack-j/Nexora/actions/runs/51646415672) (separate from published releases); NSIS EXE installation and launch and MSI installation, application testing, and uninstallation were manually tested on Windows 11 (user data preserved), while clean-VM verification remains pending. Once an official release is published, the expected user journey is documented in full in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
+> **Download Status:** Unsigned beta installers for `v0.1.0` are published on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases), and `v0.1.1` builds via `.github/workflows/release-windows.yml`. Clean Windows VM testing remains pending. The full end-user flow is documented in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
 
 1. Download `Nexora_x64-setup.exe` (recommended per-user installer) or `Nexora_<version>_x64_en-US.msi` from the official GitHub Releases page, along with `SHA256SUMS.txt`.
 2. Verify the SHA-256 hash in PowerShell (`Get-FileHash .\Nexora_x64-setup.exe -Algorithm SHA256`).
@@ -374,6 +374,16 @@ Contributions, bug reports, and documentation improvements are welcome! See [CON
 - Pin authoritative SHA-256 digests for Whisper models in `model_manager.rs` and tighten Tauri CSP (`app.security.csp`).
 - Automated transitive Cargo license audit (`cargo-deny` / `cargo-about`) and optional free OSS code signing evaluation.
 - Improved Hindi / Roman Hinglish transcription accuracy and optional vision/tool-calling support.
+
+---
+
+## What's New in v0.1.1
+
+- **Consistent mouse cursor:** Standard arrow cursor enforced across all WebView content (`src/styles/global.css`) while preserving typing, text selection, dragging, and the blinking insertion caret.
+- **WebView typing-suggestion suppression:** Added `autoComplete="off"`, `autoCorrect="off"`, `autoCapitalize="none"`, `spellCheck={false}`, and `writingsuggestions="false"` on all text inputs, composers, and forms. *(Note: Windows OS hardware-keyboard text prediction `EnableHwkbTextPrediction` is a system-wide setting and is not changed by Nexora.)*
+- **Overlay drag-outline mitigation:** Floating Widget and Live Assistance now move directly via pointer-captured `set_position()` instead of Win32 `SC_MOVE`, avoiding the white wireframe drag rectangle drawn when Windows *"Show window contents while dragging"* (`DragFullWindows = 0`) is off. *(Main dashboard still uses the native OS title bar / `SC_MOVE`.)*
+- **Independent Floating Widget audio controls:** The existing microphone and speaker buttons independently toggle mic and WASAPI system-audio capture (all 4 combinations supported, zero extra buttons added) without restarting the live Whisper worker.
+- **Privacy preserved:** Existing `WDA_EXCLUDEFROMCAPTURE` / `SetWindowDisplayAffinity` and taskbar-hiding lifecycle remain unchanged.
 
 ---
 
