@@ -57,6 +57,14 @@ pub fn clamp_live_transparency(value: u8) -> u8 {
 /// Non-secret persisted application settings.
 /// API keys MUST NEVER be added to this struct; they live exclusively in
 /// Windows Credential Manager via `credentials.rs`.
+fn default_asr_engine() -> String {
+    "whisper".to_string()
+}
+
+fn default_streaming_model() -> String {
+    "zipformer-en-2023-06-26".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -101,6 +109,10 @@ pub struct AppSettings {
     pub live_transparency: u8,
     pub language: String,
     pub initial_prompt: String,
+    #[serde(default = "default_asr_engine")]
+    pub asr_engine: String,
+    #[serde(default = "default_streaming_model")]
+    pub streaming_model: String,
     pub whisper_model: String,
     pub selected_mic: Option<String>,
     pub selected_system_device: Option<String>,
@@ -152,6 +164,8 @@ impl Default for AppSettings {
             live_transparency: DEFAULT_LIVE_TRANSPARENCY,
             language: "Hinglish".to_string(),
             initial_prompt: String::new(),
+            asr_engine: default_asr_engine(),
+            streaming_model: default_streaming_model(),
             whisper_model: "base".to_string(),
             selected_mic: None,
             selected_system_device: None,
@@ -217,7 +231,25 @@ impl AppSettings {
         if !matches!(self.language.as_str(), "English" | "Hindi" | "Hinglish") {
             self.language = "Hinglish".to_string();
         }
-        if !matches!(self.whisper_model.as_str(), "base" | "small" | "medium") {
+        if !matches!(
+            self.asr_engine.as_str(),
+            "sherpa_onnx_streaming" | "whisper"
+        ) {
+            self.asr_engine = default_asr_engine();
+        }
+        if !matches!(
+            self.streaming_model.as_str(),
+            "zipformer-en-2023-06-26"
+                | "zipformer-indian-en"
+                | "zipformer-en-20M"
+                | "indic-lekhan-hi"
+        ) {
+            self.streaming_model = default_streaming_model();
+        }
+        if !matches!(
+            self.whisper_model.as_str(),
+            "base" | "small" | "medium" | "hinglish-swift-q5_1"
+        ) {
             self.whisper_model = "base".to_string();
         }
         self.selected_mic = self

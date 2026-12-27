@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct CaptureCounters {
@@ -123,12 +123,16 @@ fn send_mono_frame(
                 .try_send(PcmFrame {
                     samples: mono,
                     sample_rate,
+                    captured_at: Some(Instant::now()),
                 })
                 .is_err()
             {
                 counters.dropped_frames.fetch_add(1, Ordering::Relaxed);
             }
         }
+    } else {
+        // Never silently lose a frame when try_lock contends with sink attach/detach.
+        counters.dropped_frames.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -286,9 +290,12 @@ impl SystemAudioCapture {
                         &stream_config,
                         move |data: &[f32], _: &cpal::InputCallbackInfo| {
                             if cb_running.load(Ordering::SeqCst) && !data.is_empty() {
-                                let raw_stats =
-                                    PcmBufferStats::from_f32(data, sample_rate, channels);
                                 let mono = AudioProcessor::downmix_f32(data, channels as usize);
+                                let raw_stats = if channels <= 1 {
+                                    PcmBufferStats::from_f32(&mono, sample_rate, 1)
+                                } else {
+                                    PcmBufferStats::from_f32(data, sample_rate, channels)
+                                };
                                 send_mono_frame(
                                     mono,
                                     sample_rate,

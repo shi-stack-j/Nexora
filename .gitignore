@@ -37,6 +37,8 @@ src-tauri/target
 # Local AI models
 *.bin
 *.gguf
+*.onnx
+*.part
 
 # Audio and temporary media
 *.wav
@@ -52,6 +54,7 @@ __pycache__/
 check_output.txt
 test_out.txt
 create_eval_samples.py
+HINGLISH_INTEGRATION_REPORT.md
 src-tauri/eval/
 
 # Editor directories and files

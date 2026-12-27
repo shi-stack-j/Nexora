@@ -5,6 +5,7 @@ import {
   mergeTranscriptBatch,
   mergeTranscriptSegment,
   normalizeTranscriptPayload,
+  splitConfirmedAndProvisional,
 } from "./transcriptState.js";
 
 test("provider status after saving credentials is configured (not connected) and canSend", () => {
@@ -268,4 +269,234 @@ test("main, live, and floating transcript views converge to identical shared sta
   );
 
   assert.deepEqual(liveView, backfillView);
+});
+
+test("mergeTranscriptSegment handles monotonic append, in-place tail update, out-of-order insert, and splitConfirmedAndProvisional", () => {
+  let list = [];
+  // Build 500 finalized segments in chronological order.
+  for (let i = 0; i < 500; i += 1) {
+    list = mergeTranscriptSegment(list, {
+      id: `utt-mic-${i}`,
+      source: "microphone",
+      text: `Final sentence ${i}`,
+      start_timestamp: i * 1000,
+      end_timestamp: i * 1000 + 800,
+      language: "en",
+      is_final: true,
+    });
+  }
+  assert.equal(list.length, 500);
+
+  // Append live provisional and update it repeatedly in place at the tail.
+  list = mergeTranscriptSegment(list, {
+    id: "utt-mic-500",
+    source: "microphone",
+    text: "Working on",
+    start_timestamp: 500000,
+    end_timestamp: 500500,
+    language: "en",
+    is_final: false,
+  });
+  list = mergeTranscriptSegment(list, {
+    id: "utt-mic-500",
+    source: "microphone",
+    text: "Working on latency",
+    start_timestamp: 500000,
+    end_timestamp: 501000,
+    language: "en",
+    is_final: false,
+  });
+  assert.equal(list.length, 501);
+  assert.equal(list[500].text, "Working on latency");
+  assert.equal(list[500].is_final, false);
+
+  // Split view cleanly separates 500 confirmed and 1 provisional without mutation.
+  const split = splitConfirmedAndProvisional(list);
+  assert.equal(split.confirmed.length, 500);
+  assert.equal(split.provisional.length, 1);
+  assert.equal(split.provisional[0].id, "utt-mic-500");
+
+  // Out-of-order system backfill still inserts in chronological position.
+  list = mergeTranscriptSegment(list, {
+    id: "utt-sys-backfill",
+    source: "system",
+    text: "Earlier system prompt",
+    start_timestamp: 2500,
+    end_timestamp: 2900,
+    language: "en",
+    is_final: true,
+  });
+  assert.equal(list.length, 502);
+  assert.equal(list[3].id, "utt-sys-backfill");
+  assert.equal(list[501].id, "utt-mic-500");
+});
+
+test("streaming confirmed_text and provisional_text merge in place and promote cleanly on final", () => {
+  const p1 = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-1",
+      source: "microphone",
+      text: "Hello",
+      confirmed_text: "",
+      provisional_text: "Hello",
+      engine: "sherpa_onnx_streaming",
+      update_interval_ms: 120,
+      start_timestamp: 100,
+      end_timestamp: 420,
+      language: "en",
+      is_final: false,
+    },
+    "14:00:01",
+  );
+  const p2 = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-1",
+      source: "microphone",
+      text: "Hello can you explain",
+      confirmed_text: "Hello",
+      provisional_text: "can you explain",
+      engine: "sherpa_onnx_streaming",
+      update_interval_ms: 150,
+      start_timestamp: 100,
+      end_timestamp: 920,
+      language: "en",
+      is_final: false,
+    },
+    "14:00:02",
+  );
+  const fin = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-1",
+      source: "microphone",
+      text: "Hello can you explain what Java is?",
+      confirmed_text: "Hello can you explain what Java is?",
+      provisional_text: "",
+      engine: "sherpa_onnx_streaming",
+      start_timestamp: 100,
+      end_timestamp: 1620,
+      language: "en",
+      is_final: true,
+    },
+    "14:00:03",
+  );
+
+  let list = mergeTranscriptSegment([], p1);
+  assert.equal(list[0].confirmed_text, "");
+  assert.equal(list[0].provisional_text, "Hello");
+  assert.equal(list[0].engine, "sherpa_onnx_streaming");
+  assert.equal(list[0].update_interval_ms, 120);
+
+  list = mergeTranscriptSegment(list, p2);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].confirmed_text, "Hello");
+  assert.equal(list[0].provisional_text, "can you explain");
+
+  list = mergeTranscriptSegment(list, fin);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].is_final, true);
+  assert.equal(list[0].provisional_text, "");
+  assert.equal(list[0].text, "Hello can you explain what Java is?");
+
+  // Stale partial after finalization is ignored.
+  assert.equal(mergeTranscriptSegment(list, p2), list);
+});
+
+test("Hinglish Roman provisional chunk reconciles cleanly into final without duplication", () => {
+  const partial = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-7",
+      source: "microphone",
+      text: "Yaar mujhe explain karo ki Spring Boot",
+      start_timestamp: 500,
+      end_timestamp: 2400,
+      language: "hinglish",
+      is_final: false,
+    },
+    "13:05:00",
+  );
+  const finalSeg = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-7",
+      source: "microphone",
+      text: "Yaar mujhe explain karo ki Spring Boot mein dependency injection kaise work karta hai?",
+      start_timestamp: 500,
+      end_timestamp: 4800,
+      language: "hinglish",
+      is_final: true,
+    },
+    "13:05:03",
+  );
+  const state1 = mergeTranscriptSegment([], partial);
+  const state2 = mergeTranscriptSegment(state1, finalSeg);
+  assert.equal(state2.length, 1);
+  assert.equal(state2[0].language, "hinglish");
+  assert.equal(state2[0].is_final, true);
+  assert.equal(
+    state2[0].text,
+    "Yaar mujhe explain karo ki Spring Boot mein dependency injection kaise work karta hai?",
+  );
+
+  // Late stale provisional event must never overwrite a finalized Hinglish segment.
+  const state3 = mergeTranscriptSegment(state2, partial);
+  assert.equal(state3.length, 1);
+  assert.equal(state3[0].is_final, true);
+  assert.equal(state3[0].text, finalSeg.text);
+});
+
+test("Stop -> Start session-scoped IDs append independent entries chronologically without downgrading finals", () => {
+  const s1Final = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-s1-1",
+      source: "microphone",
+      text: "Hello",
+      start_timestamp: 0,
+      end_timestamp: 1200,
+      language: "en",
+      is_final: true,
+    },
+    "14:15:00",
+  );
+  const s2Partial = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-s2-1",
+      source: "microphone",
+      text: "Hel",
+      start_timestamp: 1200,
+      end_timestamp: 1800,
+      language: "en",
+      is_final: false,
+    },
+    "14:15:10",
+  );
+  const s2Final = normalizeTranscriptPayload(
+    {
+      segment_id: "utt-microphone-s2-1",
+      source: "microphone",
+      text: "Hello",
+      start_timestamp: 1200,
+      end_timestamp: 2400,
+      language: "en",
+      is_final: true,
+    },
+    "14:15:12",
+  );
+
+  let list = mergeTranscriptSegment([], s1Final);
+  list = mergeTranscriptSegment(list, s2Partial);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, "utt-microphone-s1-1");
+  assert.equal(list[0].is_final, true);
+  assert.equal(list[1].id, "utt-microphone-s2-1");
+  assert.equal(list[1].is_final, false);
+  assert.equal(list[1].text, "Hel");
+
+  list = mergeTranscriptSegment(list, s2Final);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].text, "Hello");
+  assert.equal(list[1].is_final, true);
+  assert.equal(list[1].text, "Hello");
+  assert.ok(list[1].start_timestamp >= list[0].end_timestamp);
+
+  // Stale partial for session 2 cannot downgrade its finalized entry.
+  assert.equal(mergeTranscriptSegment(list, s2Partial), list);
 });

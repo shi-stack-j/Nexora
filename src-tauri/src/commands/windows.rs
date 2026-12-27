@@ -1,5 +1,9 @@
 use crate::audio::manager::AudioManager;
-use crate::commands::transcription::{AppState, PipelinePhase, start_pipeline_for_app};
+use crate::commands::transcription::{
+    AppState, PipelinePhase, StartSessionOptions, ensure_selected_engine_ready,
+    start_complete_transcription_session, start_pipeline_for_app,
+    stop_complete_transcription_session,
+};
 use crate::storage::StorageState;
 use crate::windows::overlays::{
     LIVE_WINDOW_LABEL, WIDGET_WINDOW_LABEL, apply_privacy_to_all_windows, hide_overlay_window,
@@ -208,12 +212,38 @@ async fn flush_and_stop_pipeline(app: &AppHandle, tx_state: &AppState) {
     }
 }
 
-fn maybe_start_live_pipeline(app: &AppHandle, tx_state: &AppState) {
-    let engine_loaded = tx_state.engine.lock().ok().is_some_and(|g| g.is_some());
-    if engine_loaded && tx_state.pipeline_phase() == PipelinePhase::Idle {
-        let lang = tx_state.active_language.lock().ok().and_then(|g| g.clone());
-        if let Err(err) = start_pipeline_for_app(app, tx_state, lang) {
-            tracing::warn!(error = %err, "Could not auto-start live transcription pipeline");
+async fn ensure_pipeline_active_after_source_start(
+    app: &AppHandle,
+    tx_state: &AppState,
+    storage: &StorageState,
+) {
+    if tx_state.pipeline_phase() == PipelinePhase::Running {
+        return;
+    }
+    match ensure_selected_engine_ready(app, tx_state, storage, None, None, None).await {
+        Ok((_, _, resolved_lang)) => {
+            if let Err(err) = start_pipeline_for_app(app, tx_state, Some(resolved_lang)) {
+                tracing::warn!(error = %err, "Could not auto-start live transcription pipeline");
+                let _ = app.emit(
+                    "transcription-error",
+                    serde_json::json!({ "source": "pipeline", "error": err }),
+                );
+                let _ = app.emit(
+                    "transcription-status",
+                    serde_json::json!({ "state": "error" }),
+                );
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not auto-initialize transcription engine");
+            let _ = app.emit(
+                "transcription-error",
+                serde_json::json!({ "source": "engine", "error": err }),
+            );
+            let _ = app.emit(
+                "transcription-status",
+                serde_json::json!({ "state": "error" }),
+            );
         }
     }
 }
@@ -243,37 +273,27 @@ pub async fn toggle_session_capture_command(
     app: AppHandle,
     state: State<'_, WindowsState>,
     tx_state: State<'_, AppState>,
+    storage: State<'_, StorageState>,
 ) -> Result<OverlaySessionState, String> {
     let status = AudioManager::get_status();
-    if status.mic_active || status.system_audio_active {
-        flush_and_stop_pipeline(&app, &tx_state).await;
-        AudioManager::stop_all()?;
-        state.set_session_active(false);
+    let pipeline_running = tx_state.pipeline_phase() == PipelinePhase::Running;
+    if status.mic_active || status.system_audio_active || pipeline_running {
+        stop_complete_transcription_session(&app, &tx_state, &state, true).await
     } else {
-        let mut errors = Vec::new();
-        let mut any_started = false;
-        match AudioManager::start_microphone(None) {
-            Ok(_) => any_started = true,
-            Err(err) => errors.push(format!("Microphone: {}", err)),
-        }
-        match AudioManager::start_system_audio(None) {
-            Ok(_) => any_started = true,
-            Err(err) => errors.push(format!("System audio: {}", err)),
-        }
-        state.set_session_active(any_started);
-        if !any_started && !errors.is_empty() {
-            emit_overlay_state(&app, &state);
-            return Err(errors.join(" | "));
-        }
-        // If Whisper engine is already loaded, start true live transcription immediately
-        // so the user never has to click a second hidden button from the floating widget.
-        if any_started {
-            maybe_start_live_pipeline(&app, &tx_state);
-        }
+        start_complete_transcription_session(
+            &app,
+            &tx_state,
+            &state,
+            &storage,
+            StartSessionOptions {
+                engine: None,
+                model_id: None,
+                language: None,
+                start_audio: true,
+            },
+        )
+        .await
     }
-    let snapshot = state.overlay_session_state(&app);
-    emit_overlay_state(&app, &state);
-    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -292,7 +312,7 @@ pub async fn toggle_mic_capture_command(
             AudioManager::clear_all_pcm_sinks();
             state.set_session_active(false);
         } else {
-            // Keep system audio and the live Whisper pipeline running uninterrupted.
+            // Keep system audio and the live transcription pipeline running uninterrupted.
             AudioManager::stop_microphone()?;
         }
     } else {
@@ -306,7 +326,7 @@ pub async fn toggle_mic_capture_command(
             }
         }
         state.set_session_active(true);
-        maybe_start_live_pipeline(&app, &tx_state);
+        ensure_pipeline_active_after_source_start(&app, &tx_state, &storage).await;
     }
     let snapshot = state.overlay_session_state(&app);
     emit_overlay_state(&app, &state);
@@ -329,7 +349,7 @@ pub async fn toggle_system_audio_capture_command(
             AudioManager::clear_all_pcm_sinks();
             state.set_session_active(false);
         } else {
-            // Keep microphone capture and the live Whisper pipeline running uninterrupted.
+            // Keep microphone capture and the live transcription pipeline running uninterrupted.
             AudioManager::stop_system_audio()?;
         }
     } else {
@@ -342,7 +362,7 @@ pub async fn toggle_system_audio_capture_command(
             }
         }
         state.set_session_active(true);
-        maybe_start_live_pipeline(&app, &tx_state);
+        ensure_pipeline_active_after_source_start(&app, &tx_state, &storage).await;
     }
     let snapshot = state.overlay_session_state(&app);
     emit_overlay_state(&app, &state);

@@ -11,6 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MODEL_BASE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
+pub const HINGLISH_SWIFT_MODEL_NAME: &str = "hinglish-swift-q5_1";
+pub const HINGLISH_SWIFT_FILENAME: &str = "ggml-hinglish-swift-q5_1.bin";
+pub const HINGLISH_SWIFT_URL: &str = "https://huggingface.co/rohitag13/whisper-hindi2Hinglish-swift-GGUF/resolve/c630ccae346b7d84a809c9f758b72b2825d14aae/ggml-hinglish-swift-q5_1.bin";
+pub const HINGLISH_SWIFT_SHA256: &str =
+    "30ba7b988bb0f7b3e3abc4b8aca1a5028cf56060d2142233d240c10f3d5b070a";
+pub const HINGLISH_SWIFT_SIZE_BYTES: u64 = 59_707_625;
 const DOWNLOAD_CHUNK_SIZE: usize = 64 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
 const PROGRESS_EMIT_BYTES: u64 = 256 * 1024;
@@ -99,6 +105,12 @@ static KNOWN_MODELS: LazyLock<Vec<ModelInfo>> = LazyLock::new(|| {
             url: format!("{}/ggml-medium.bin", MODEL_BASE_URL),
             checksum: String::new(),
             size_bytes: Some(1_500_000_000),
+        },
+        ModelInfo {
+            name: String::from(HINGLISH_SWIFT_MODEL_NAME),
+            url: String::from(HINGLISH_SWIFT_URL),
+            checksum: String::from(HINGLISH_SWIFT_SHA256),
+            size_bytes: Some(HINGLISH_SWIFT_SIZE_BYTES),
         },
     ]
 });
@@ -215,6 +227,17 @@ impl ModelManager {
             ));
         }
 
+        if !info.checksum.trim().is_empty() {
+            if let Err(err) = self.verify_checksum(&path, &info.checksum) {
+                return Err(format!(
+                    "Model file '{}' at '{}' failed integrity verification ({}). Re-download the model to restore it.",
+                    info.filename(),
+                    path.display(),
+                    err
+                ));
+            }
+        }
+
         Ok(path)
     }
 
@@ -277,8 +300,26 @@ impl ModelManager {
         let model_path = self.model_path(model_name);
         let part_path = self.part_path(model_name);
 
-        // Never overwrite an existing valid model unnecessarily.
+        // Never overwrite an existing valid model unnecessarily, but reject
+        // corrupted local copies whenever an authoritative SHA-256 is configured.
         if self.is_model_present(model_name) {
+            if !info.checksum.trim().is_empty() {
+                if let Err(err) = self.verify_checksum(&model_path, &info.checksum) {
+                    let msg = format!(
+                        "Existing model file '{}' failed integrity verification ({}). Remove or replace the corrupted file before retrying download.",
+                        info.filename(),
+                        err
+                    );
+                    on_progress(DownloadProgress::new(
+                        model_name,
+                        0,
+                        info.size_bytes,
+                        "failed",
+                        Some(msg.clone()),
+                    ));
+                    return Err(msg);
+                }
+            }
             let existing_size = fs::metadata(&model_path).map(|m| m.len()).unwrap_or(0);
             on_progress(DownloadProgress::new(
                 model_name,

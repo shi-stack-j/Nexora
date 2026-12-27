@@ -106,3 +106,94 @@ impl AudioProcessor {
         out
     }
 }
+
+/// Continuous linear-interpolation resampler to 16 kHz mono that preserves
+/// fractional phase and the trailing input sample across consecutive audio
+/// callback chunks, avoiding phase discontinuities and clicks at boundaries.
+#[derive(Debug, Clone)]
+pub struct StatefulResampler {
+    source_rate: u32,
+    phase: f64,
+    prev_sample: Option<f32>,
+}
+
+impl Default for StatefulResampler {
+    fn default() -> Self {
+        Self::new(16000)
+    }
+}
+
+impl StatefulResampler {
+    pub fn new(source_rate: u32) -> Self {
+        Self {
+            source_rate,
+            phase: 0.0,
+            prev_sample: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.phase = 0.0;
+        self.prev_sample = None;
+    }
+
+    pub fn source_rate(&self) -> u32 {
+        self.source_rate
+    }
+
+    /// Resamples the next contiguous mono PCM chunk to 16 kHz, sanitizing
+    /// non-finite/out-of-range samples with zero extra allocation when already
+    /// clean 16 kHz.
+    pub fn process(&mut self, samples: &[f32], source_rate: u32) -> Vec<f32> {
+        if samples.is_empty() || source_rate == 0 {
+            return Vec::new();
+        }
+        if self.source_rate != source_rate {
+            self.source_rate = source_rate;
+            self.reset();
+        }
+
+        if source_rate == 16000 {
+            let needs_clean = samples
+                .iter()
+                .any(|&s| !s.is_finite() || !(-1.0..=1.0).contains(&s));
+            return if needs_clean {
+                AudioProcessor::sanitize_pcm_f32(samples).0
+            } else {
+                samples.to_vec()
+            };
+        }
+
+        let (clean, _) = AudioProcessor::sanitize_pcm_f32(samples);
+        let ratio = source_rate as f64 / 16000.0;
+        let len = clean.len();
+        let estimated = ((len as f64) / ratio).ceil().max(1.0) as usize + 2;
+        let mut out = Vec::with_capacity(estimated);
+
+        let mut phase = self.phase;
+
+        // If we have a carried sample from the previous chunk, it sits at virtual
+        // index -1.0; interpolate seamlessly across the chunk boundary into clean[0].
+        if let Some(prev) = self.prev_sample {
+            while phase < 0.0 {
+                let frac = (phase + 1.0).clamp(0.0, 1.0) as f32;
+                out.push(prev * (1.0 - frac) + clean[0] * frac);
+                phase += ratio;
+            }
+        } else if phase < 0.0 {
+            phase = 0.0;
+        }
+
+        let max_idx = (len - 1) as f64;
+        while phase < max_idx {
+            let idx0 = phase.floor() as usize;
+            let frac = (phase - idx0 as f64).clamp(0.0, 1.0) as f32;
+            out.push(clean[idx0] * (1.0 - frac) + clean[idx0 + 1] * frac);
+            phase += ratio;
+        }
+
+        self.phase = phase - len as f64;
+        self.prev_sample = Some(clean[len - 1]);
+        out
+    }
+}

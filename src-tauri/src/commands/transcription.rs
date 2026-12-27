@@ -4,12 +4,25 @@ use crate::audio::{PcmBufferStats, SourceCaptureDiagnostics};
 use crate::transcription::TranscriptStore;
 use crate::transcription::VadConfig;
 use crate::transcription::VadScheduler;
+use crate::transcription::audio_processor::StatefulResampler;
 use crate::transcription::engine::{
-    DecodingConfig, TranscriptionEngine, normalize_language, resolve_whisper_language_param,
+    TranscriptionEngine, WhisperWorkerSession, decoding_config_for_model, normalize_language,
+    resolve_segment_language_label, resolve_whisper_language_for_model,
+    resolve_whisper_language_param,
 };
-use crate::transcription::model_manager::{ModelCatalogItem, ModelManager};
+use crate::transcription::model_manager::{
+    HINGLISH_SWIFT_MODEL_NAME, ModelCatalogItem, ModelManager,
+};
 use crate::transcription::queue::{
     BoundedInferenceQueue, QueueFullPolicy, QueueMetrics, QueueMetricsSnapshot, QueuedChunk,
+};
+use crate::transcription::sherpa_engine::SherpaOnnxEngine;
+use crate::transcription::streaming_asr::{AsrConfig, AsrEngineKind, StreamingAsrEngine};
+use crate::transcription::streaming_models::{
+    DEFAULT_STREAMING_MODEL_ID, StreamingModelCatalogItem, StreamingModelManager,
+};
+use crate::transcription::streaming_worker::{
+    LatencyPercentiles, RollingLatencyWindow, run_streaming_source_worker,
 };
 use crate::transcription::transcript::{
     collapse_repetition_loop, is_hallucination_artifact, strip_overlap_prefix,
@@ -160,12 +173,249 @@ pub struct ModelStatus {
     pub initializing: bool,
 }
 
+/// Per-source privacy-safe pipeline diagnostics (counts, timings, PCM stats, error).
+/// Never contains transcript text or raw audio samples.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SourcePipelineDiagnostics {
+    pub vad_chunks_emitted: u64,
+    pub provisional_chunks: u64,
+    pub final_chunks: u64,
+    pub whisper_chunks_received: u64,
+    pub whisper_inference_success: u64,
+    pub whisper_segments_emitted: u64,
+    pub last_queue_wait_ms: u64,
+    pub last_inference_ms: u64,
+    pub last_rtf: f64,
+    pub last_ttft_ms: Option<u64>,
+    pub last_finalization_ms: Option<u64>,
+    pub last_vad_input_stats: Option<PcmBufferStats>,
+    pub last_vad_output_stats: Option<PcmBufferStats>,
+    pub last_whisper_input_stats: Option<PcmBufferStats>,
+    pub last_whisper_result: Option<String>,
+    pub last_error: Option<String>,
+    pub last_update_interval_ms: Option<u64>,
+    pub streaming_frames_processed: u64,
+    pub partial_updates_emitted: u64,
+    pub duplicate_updates_suppressed: u64,
+    pub queue_wait_percentiles: LatencyPercentiles,
+    pub inference_percentiles: LatencyPercentiles,
+    pub ttft_percentiles: LatencyPercentiles,
+    pub update_interval_percentiles: LatencyPercentiles,
+    pub finalization_percentiles: LatencyPercentiles,
+}
+
+#[derive(Default)]
+struct SourceTimingState {
+    last_rtf: f64,
+    last_ttft_ms: Option<u64>,
+    last_ttft_utterance_id: u64,
+    last_finalization_ms: Option<u64>,
+    last_update_interval_ms: Option<u64>,
+    queue_wait_window: RollingLatencyWindow,
+    inference_window: RollingLatencyWindow,
+    ttft_window: RollingLatencyWindow,
+    update_interval_window: RollingLatencyWindow,
+    finalization_window: RollingLatencyWindow,
+}
+
+pub struct SourcePipelineState {
+    pub vad_chunks_emitted: AtomicU64,
+    pub provisional_chunks: AtomicU64,
+    pub final_chunks: AtomicU64,
+    pub whisper_chunks_received: AtomicU64,
+    pub whisper_inference_success: AtomicU64,
+    pub whisper_segments_emitted: AtomicU64,
+    pub streaming_frames_processed: AtomicU64,
+    pub partial_updates_emitted: AtomicU64,
+    pub duplicate_updates_suppressed: AtomicU64,
+    pub last_queue_wait_ms: AtomicU64,
+    pub last_inference_ms: AtomicU64,
+    timing: Mutex<SourceTimingState>,
+    pub last_vad_input_stats: Mutex<Option<PcmBufferStats>>,
+    pub last_vad_output_stats: Mutex<Option<PcmBufferStats>>,
+    pub last_whisper_input_stats: Mutex<Option<PcmBufferStats>>,
+    pub last_whisper_result: Mutex<Option<String>>,
+    pub last_error: Mutex<Option<String>>,
+}
+
+impl Default for SourcePipelineState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SourcePipelineState {
+    pub fn new() -> Self {
+        Self {
+            vad_chunks_emitted: AtomicU64::new(0),
+            provisional_chunks: AtomicU64::new(0),
+            final_chunks: AtomicU64::new(0),
+            whisper_chunks_received: AtomicU64::new(0),
+            whisper_inference_success: AtomicU64::new(0),
+            whisper_segments_emitted: AtomicU64::new(0),
+            streaming_frames_processed: AtomicU64::new(0),
+            partial_updates_emitted: AtomicU64::new(0),
+            duplicate_updates_suppressed: AtomicU64::new(0),
+            last_queue_wait_ms: AtomicU64::new(0),
+            last_inference_ms: AtomicU64::new(0),
+            timing: Mutex::new(SourceTimingState::default()),
+            last_vad_input_stats: Mutex::new(None),
+            last_vad_output_stats: Mutex::new(None),
+            last_whisper_input_stats: Mutex::new(None),
+            last_whisper_result: Mutex::new(None),
+            last_error: Mutex::new(None),
+        }
+    }
+
+    pub fn reset(&self) {
+        self.vad_chunks_emitted.store(0, Ordering::Relaxed);
+        self.provisional_chunks.store(0, Ordering::Relaxed);
+        self.final_chunks.store(0, Ordering::Relaxed);
+        self.whisper_chunks_received.store(0, Ordering::Relaxed);
+        self.whisper_inference_success.store(0, Ordering::Relaxed);
+        self.whisper_segments_emitted.store(0, Ordering::Relaxed);
+        self.streaming_frames_processed.store(0, Ordering::Relaxed);
+        self.partial_updates_emitted.store(0, Ordering::Relaxed);
+        self.duplicate_updates_suppressed
+            .store(0, Ordering::Relaxed);
+        self.last_queue_wait_ms.store(0, Ordering::Relaxed);
+        self.last_inference_ms.store(0, Ordering::Relaxed);
+        if let Ok(mut t) = self.timing.lock() {
+            *t = SourceTimingState::default();
+        }
+        if let Ok(mut s) = self.last_vad_input_stats.lock() {
+            *s = None;
+        }
+        if let Ok(mut s) = self.last_vad_output_stats.lock() {
+            *s = None;
+        }
+        if let Ok(mut s) = self.last_whisper_input_stats.lock() {
+            *s = None;
+        }
+        if let Ok(mut s) = self.last_whisper_result.lock() {
+            *s = None;
+        }
+        if let Ok(mut s) = self.last_error.lock() {
+            *s = None;
+        }
+    }
+
+    pub fn record_timing(&self, queue_wait_ms: u64, inference_ms: u64, rtf: f64) {
+        self.last_queue_wait_ms
+            .store(queue_wait_ms, Ordering::Relaxed);
+        self.last_inference_ms
+            .store(inference_ms, Ordering::Relaxed);
+        if let Ok(mut t) = self.timing.lock() {
+            t.last_rtf = rtf;
+            t.queue_wait_window.push(queue_wait_ms);
+            t.inference_window.push(inference_ms);
+        }
+    }
+
+    pub fn record_emit_latency(&self, utterance_id: u64, is_final: bool, end_to_end_ms: u64) {
+        if let Ok(mut t) = self.timing.lock() {
+            if utterance_id == 0 || utterance_id > t.last_ttft_utterance_id {
+                t.last_ttft_utterance_id = utterance_id;
+                t.last_ttft_ms = Some(end_to_end_ms);
+                t.ttft_window.push(end_to_end_ms);
+            }
+            if is_final {
+                t.last_finalization_ms = Some(end_to_end_ms);
+                t.finalization_window.push(end_to_end_ms);
+            }
+        }
+    }
+
+    pub fn record_update_interval(&self, update_interval_ms: Option<u64>) {
+        if let Some(ms) = update_interval_ms {
+            if let Ok(mut t) = self.timing.lock() {
+                t.last_update_interval_ms = Some(ms);
+                t.update_interval_window.push(ms);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> SourcePipelineDiagnostics {
+        let (
+            last_rtf,
+            last_ttft_ms,
+            last_finalization_ms,
+            last_update_interval_ms,
+            queue_wait_percentiles,
+            inference_percentiles,
+            ttft_percentiles,
+            update_interval_percentiles,
+            finalization_percentiles,
+        ) = self
+            .timing
+            .lock()
+            .map(|t| {
+                (
+                    t.last_rtf,
+                    t.last_ttft_ms,
+                    t.last_finalization_ms,
+                    t.last_update_interval_ms,
+                    t.queue_wait_window.percentiles(),
+                    t.inference_window.percentiles(),
+                    t.ttft_window.percentiles(),
+                    t.update_interval_window.percentiles(),
+                    t.finalization_window.percentiles(),
+                )
+            })
+            .unwrap_or_default();
+        SourcePipelineDiagnostics {
+            vad_chunks_emitted: self.vad_chunks_emitted.load(Ordering::Relaxed),
+            provisional_chunks: self.provisional_chunks.load(Ordering::Relaxed),
+            final_chunks: self.final_chunks.load(Ordering::Relaxed),
+            whisper_chunks_received: self.whisper_chunks_received.load(Ordering::Relaxed),
+            whisper_inference_success: self.whisper_inference_success.load(Ordering::Relaxed),
+            whisper_segments_emitted: self.whisper_segments_emitted.load(Ordering::Relaxed),
+            last_queue_wait_ms: self.last_queue_wait_ms.load(Ordering::Relaxed),
+            last_inference_ms: self.last_inference_ms.load(Ordering::Relaxed),
+            last_rtf,
+            last_ttft_ms,
+            last_finalization_ms,
+            last_vad_input_stats: self
+                .last_vad_input_stats
+                .lock()
+                .ok()
+                .and_then(|g| g.clone()),
+            last_vad_output_stats: self
+                .last_vad_output_stats
+                .lock()
+                .ok()
+                .and_then(|g| g.clone()),
+            last_whisper_input_stats: self
+                .last_whisper_input_stats
+                .lock()
+                .ok()
+                .and_then(|g| g.clone()),
+            last_whisper_result: self.last_whisper_result.lock().ok().and_then(|g| g.clone()),
+            last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
+            last_update_interval_ms,
+            streaming_frames_processed: self.streaming_frames_processed.load(Ordering::Relaxed),
+            partial_updates_emitted: self.partial_updates_emitted.load(Ordering::Relaxed),
+            duplicate_updates_suppressed: self.duplicate_updates_suppressed.load(Ordering::Relaxed),
+            queue_wait_percentiles,
+            inference_percentiles,
+            ttft_percentiles,
+            update_interval_percentiles,
+            finalization_percentiles,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineDiagnostics {
     pub running: bool,
+    pub active_engine: String,
+    pub loaded_streaming_model: Option<String>,
+    pub loaded_whisper_model: Option<String>,
     pub active_language: String,
     pub mic: SourceCaptureDiagnostics,
     pub system: SourceCaptureDiagnostics,
+    pub mic_pipeline: SourcePipelineDiagnostics,
+    pub system_pipeline: SourcePipelineDiagnostics,
     pub queue: QueueMetricsSnapshot,
     pub vad_mic_chunks_emitted: u64,
     pub vad_system_chunks_emitted: u64,
@@ -189,11 +439,29 @@ pub fn default_models_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(base.join("models"))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamingModelStatus {
+    pub active_engine: String,
+    pub model_id: String,
+    pub model_downloaded: bool,
+    pub engine_ready: bool,
+    pub loaded_model_id: Option<String>,
+    pub initializing: bool,
+    pub models_root: Option<String>,
+    pub whisper_engine_ready: bool,
+}
+
 pub struct AppState {
     pub model_manager: Mutex<Option<ModelManager>>,
     pub engine: Mutex<Option<TranscriptionEngine>>,
     pub loaded_model_name: Mutex<Option<String>>,
     pub engine_initializing: AtomicBool,
+    pub active_engine: Mutex<AsrEngineKind>,
+    pub streaming_engine: Mutex<Option<Arc<dyn StreamingAsrEngine>>>,
+    pub loaded_streaming_model_id: Mutex<Option<String>>,
+    pub streaming_initializing: AtomicBool,
+    pub session_starting: AtomicBool,
+    pub active_streaming_downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub active_downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub transcription_running: Arc<AtomicBool>,
     pub pipeline_lifecycle: Arc<(Mutex<PipelinePhase>, Condvar)>,
@@ -205,6 +473,7 @@ pub struct AppState {
     pub inference_queue: Mutex<Option<BoundedInferenceQueue>>,
     pub queue_metrics: Arc<QueueMetrics>,
     pub segment_counter: Arc<AtomicU64>,
+    pub session_epoch: AtomicU64,
     pub vad_mic_chunks_emitted: Arc<AtomicU64>,
     pub vad_system_chunks_emitted: Arc<AtomicU64>,
     pub vad_speech_frames: Arc<AtomicU64>,
@@ -217,6 +486,8 @@ pub struct AppState {
     pub last_whisper_input_stats: Arc<Mutex<Option<PcmBufferStats>>>,
     pub last_whisper_result: Arc<Mutex<Option<String>>>,
     pub last_inference_error: Arc<Mutex<Option<String>>>,
+    pub mic_pipeline: Arc<SourcePipelineState>,
+    pub system_pipeline: Arc<SourcePipelineState>,
     pub active_language: Arc<Mutex<Option<String>>>,
     pub custom_initial_prompt: Arc<Mutex<Option<String>>>,
 }
@@ -234,6 +505,12 @@ impl AppState {
             engine: Mutex::new(None),
             loaded_model_name: Mutex::new(None),
             engine_initializing: AtomicBool::new(false),
+            active_engine: Mutex::new(AsrEngineKind::Whisper),
+            streaming_engine: Mutex::new(None),
+            loaded_streaming_model_id: Mutex::new(None),
+            streaming_initializing: AtomicBool::new(false),
+            session_starting: AtomicBool::new(false),
+            active_streaming_downloads: Mutex::new(HashMap::new()),
             active_downloads: Mutex::new(HashMap::new()),
             transcription_running: Arc::new(AtomicBool::new(false)),
             pipeline_lifecycle: Arc::new((Mutex::new(PipelinePhase::Idle), Condvar::new())),
@@ -245,6 +522,7 @@ impl AppState {
             inference_queue: Mutex::new(None),
             queue_metrics: Arc::new(QueueMetrics::new()),
             segment_counter: Arc::new(AtomicU64::new(0)),
+            session_epoch: AtomicU64::new(0),
             vad_mic_chunks_emitted: Arc::new(AtomicU64::new(0)),
             vad_system_chunks_emitted: Arc::new(AtomicU64::new(0)),
             vad_speech_frames: Arc::new(AtomicU64::new(0)),
@@ -257,6 +535,8 @@ impl AppState {
             last_whisper_input_stats: Arc::new(Mutex::new(None)),
             last_whisper_result: Arc::new(Mutex::new(None)),
             last_inference_error: Arc::new(Mutex::new(None)),
+            mic_pipeline: Arc::new(SourcePipelineState::new()),
+            system_pipeline: Arc::new(SourcePipelineState::new()),
             active_language: Arc::new(Mutex::new(None)),
             custom_initial_prompt: Arc::new(Mutex::new(None)),
         }
@@ -413,6 +693,8 @@ impl AppState {
         if let Ok(mut err) = self.last_inference_error.lock() {
             *err = None;
         }
+        self.mic_pipeline.reset();
+        self.system_pipeline.reset();
     }
 
     pub fn next_segment_id(&self) -> String {
@@ -420,6 +702,12 @@ impl AppState {
             "seg-{}",
             self.segment_counter.fetch_add(1, Ordering::SeqCst)
         )
+    }
+
+    /// Allocates a strictly monotonic session epoch (1, 2, 3, ...) that never
+    /// resets when workers stop or restart, preventing cross-session ID collisions.
+    pub fn next_session_epoch(&self) -> u64 {
+        self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub fn begin_pipeline_shutdown(&self) -> BeginShutdownOutcome {
@@ -546,11 +834,27 @@ impl AppState {
             .as_deref()
             .map(|l| resolve_whisper_language_param(Some(l)).to_string())
             .unwrap_or_else(|| "auto".to_string());
+        let active_engine = self
+            .active_engine
+            .lock()
+            .map(|g| g.as_str().to_string())
+            .unwrap_or_else(|_| AsrEngineKind::Whisper.as_str().to_string());
+        let loaded_streaming_model = self
+            .loaded_streaming_model_id
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let loaded_whisper_model = self.loaded_model_name.lock().ok().and_then(|g| g.clone());
         PipelineDiagnostics {
             running: self.transcription_running.load(Ordering::SeqCst),
+            active_engine,
+            loaded_streaming_model,
+            loaded_whisper_model,
             active_language,
             mic,
             system,
+            mic_pipeline: self.mic_pipeline.snapshot(),
+            system_pipeline: self.system_pipeline.snapshot(),
             queue: self.queue_metrics.snapshot(),
             vad_mic_chunks_emitted: self.vad_mic_chunks_emitted.load(Ordering::Relaxed),
             vad_system_chunks_emitted: self.vad_system_chunks_emitted.load(Ordering::Relaxed),
@@ -596,6 +900,121 @@ impl AppState {
                 flag.store(true, Ordering::SeqCst);
             }
         }
+        if let Ok(map) = self.active_streaming_downloads.lock() {
+            for flag in map.values() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn register_streaming_download(&self, model_id: &str) -> Result<Arc<AtomicBool>, String> {
+        let mut map = self
+            .active_streaming_downloads
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if map.contains_key(model_id) {
+            return Err(format!(
+                "Download already in progress for streaming model '{}'",
+                model_id
+            ));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        map.insert(model_id.to_string(), Arc::clone(&flag));
+        Ok(flag)
+    }
+
+    pub fn cancel_streaming_download(&self, model_id: &str) -> Result<bool, String> {
+        let map = self
+            .active_streaming_downloads
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if let Some(flag) = map.get(model_id) {
+            flag.store(true, Ordering::SeqCst);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn try_clear_streaming_engine(&self) -> Result<(), String> {
+        if self.streaming_initializing.load(Ordering::SeqCst) {
+            return Err(
+                "Cannot unload streaming ASR engine while initialization is in progress"
+                    .to_string(),
+            );
+        }
+        let (lock, _) = &*self.pipeline_lifecycle;
+        let phase = lock.lock().map_err(|e| e.to_string())?;
+        match *phase {
+            PipelinePhase::Idle => {
+                *self.streaming_engine.lock().map_err(|e| e.to_string())? = None;
+                if let Ok(mut name) = self.loaded_streaming_model_id.lock() {
+                    *name = None;
+                }
+                Ok(())
+            }
+            PipelinePhase::Running | PipelinePhase::Stopping => Err(
+                "Cannot unload streaming ASR engine while transcription pipeline is active"
+                    .to_string(),
+            ),
+        }
+    }
+
+    pub fn try_store_streaming_engine(
+        &self,
+        model_id: &str,
+        engine: Arc<dyn StreamingAsrEngine>,
+    ) -> Result<(), String> {
+        let (lock, _) = &*self.pipeline_lifecycle;
+        let phase = lock.lock().map_err(|e| e.to_string())?;
+        match *phase {
+            PipelinePhase::Idle => {
+                *self.streaming_engine.lock().map_err(|e| e.to_string())? = Some(engine);
+                if let Ok(mut name) = self.loaded_streaming_model_id.lock() {
+                    *name = Some(model_id.to_string());
+                }
+                if let Ok(mut active) = self.active_engine.lock() {
+                    *active = AsrEngineKind::SherpaOnnxStreaming;
+                }
+                Ok(())
+            }
+            PipelinePhase::Running | PipelinePhase::Stopping => Err(
+                "Cannot replace streaming ASR engine while transcription pipeline is active"
+                    .to_string(),
+            ),
+        }
+    }
+
+    pub fn try_begin_streaming_pipeline_start(
+        &self,
+    ) -> Result<Arc<dyn StreamingAsrEngine>, String> {
+        if self.app_shutting_down.load(Ordering::SeqCst) {
+            return Err("Application is shutting down".to_string());
+        }
+        if self.streaming_initializing.load(Ordering::SeqCst) {
+            return Err("Streaming ASR initialization already in progress".to_string());
+        }
+        let (lock, _) = &*self.pipeline_lifecycle;
+        let mut phase = lock.lock().map_err(|e| e.to_string())?;
+        match *phase {
+            PipelinePhase::Running => {
+                return Err("Transcription pipeline already running".to_string());
+            }
+            PipelinePhase::Stopping => {
+                return Err("Transcription pipeline is still stopping".to_string());
+            }
+            PipelinePhase::Idle => {}
+        }
+        let eng = self
+            .streaming_engine
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .ok_or("Streaming ASR engine not initialized")?
+            .clone();
+        *phase = PipelinePhase::Running;
+        self.transcription_running.store(true, Ordering::SeqCst);
+        Ok(eng)
     }
 
     pub fn models_dir(&self) -> Result<PathBuf, String> {
@@ -648,7 +1067,14 @@ impl AppState {
         };
         drop(mgr_guard);
 
-        let engine_ready = self.engine.lock().map_err(|e| e.to_string())?.is_some();
+        let engine_ready = self.engine.lock().map_err(|e| e.to_string())?.is_some()
+            && self
+                .loaded_model_name
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .as_deref()
+                == Some(model_name);
 
         Ok(ModelStatus {
             initialized,
@@ -795,6 +1221,7 @@ pub fn cancel_model_download_command(
 pub async fn start_transcription_command(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    storage: State<'_, crate::storage::StorageState>,
     model_name: String,
 ) -> Result<(), String> {
     if state.pipeline_phase() != PipelinePhase::Idle {
@@ -809,6 +1236,15 @@ pub async fn start_transcription_command(
         let already_loaded = state.engine.lock().map_err(|e| e.to_string())?.is_some();
         let loaded_name = state.loaded_model_name.lock().ok().and_then(|g| g.clone());
         if already_loaded && loaded_name.as_deref() == Some(model_name.as_str()) {
+            if let Ok(mut active) = state.active_engine.lock() {
+                *active = AsrEngineKind::Whisper;
+            }
+            persist_asr_setting(
+                &storage,
+                Some(AsrEngineKind::Whisper),
+                None,
+                Some(&model_name),
+            );
             return Ok(());
         }
     }
@@ -833,7 +1269,18 @@ pub async fn start_transcription_command(
             .await
             .map_err(|e| format!("Whisper initialization task failed: {}", e))??;
 
+    // Avoid keeping both Whisper and streaming Zipformer resident in RAM simultaneously.
+    let _ = state.try_clear_streaming_engine();
     state.try_store_engine_named(&model_name, engine)?;
+    if let Ok(mut active) = state.active_engine.lock() {
+        *active = AsrEngineKind::Whisper;
+    }
+    persist_asr_setting(
+        &storage,
+        Some(AsrEngineKind::Whisper),
+        None,
+        Some(&model_name),
+    );
     Ok(())
 }
 
@@ -909,9 +1356,56 @@ pub(crate) fn compute_abs_segment_ms(
     (abs_start, abs_end)
 }
 
+pub(crate) fn format_session_segment_id(
+    source: &str,
+    session_epoch: u64,
+    utterance_id: u64,
+) -> String {
+    format!("utt-{}-s{}-{}", source, session_epoch, utterance_id)
+}
+
+pub(crate) fn is_same_session_segment(id: &str, source: &str, session_epoch: u64) -> bool {
+    let prefix = format!("utt-{}-s{}-", source, session_epoch);
+    id.starts_with(&prefix)
+}
+
+/// Applies Whisper boundary overlap deduplication ONLY against finalized segments
+/// from the same `session_epoch`, so identical words spoken after Stop -> Start
+/// are never dropped or prefix-stripped as stale overlap.
+pub(crate) fn resolve_whisper_overlap_text(
+    store: &TranscriptStore,
+    source: &str,
+    session_epoch: u64,
+    seg_id: &str,
+    abs_start_ms: u64,
+    collapsed: String,
+) -> Option<String> {
+    let cleaned = match store.last_final_segment(source, Some(seg_id)) {
+        Some(prev)
+            if is_same_session_segment(&prev.id, source, session_epoch)
+                && abs_start_ms <= prev.end_timestamp.saturating_add(700) =>
+        {
+            if prev.text.trim().eq_ignore_ascii_case(collapsed.trim()) {
+                return None;
+            }
+            strip_overlap_prefix(&prev.text, &collapsed)
+        }
+        _ => collapsed,
+    };
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_chunk_with_engine(
     eng: &TranscriptionEngine,
+    worker_session: Option<&mut WhisperWorkerSession>,
+    loaded_model_name: Option<&str>,
+    session_epoch: u64,
+    base_timestamp_ms: u64,
     chunk: &QueuedChunk,
     lang: Option<&str>,
     custom_initial_prompt: Option<String>,
@@ -923,41 +1417,66 @@ fn process_chunk_with_engine(
     last_whisper_input_stats: &Arc<Mutex<Option<PcmBufferStats>>>,
     last_whisper_result: &Arc<Mutex<Option<String>>>,
     last_error: &Arc<Mutex<Option<String>>>,
+    source_pipeline: &Arc<SourcePipelineState>,
 ) -> Result<(), String> {
     let stats = PcmBufferStats::from_f32(&chunk.pcm, chunk.sample_rate, 1);
     if let Ok(mut slot) = last_whisper_input_stats.lock() {
         *slot = Some(stats.clone());
     }
+    if let Ok(mut slot) = source_pipeline.last_whisper_input_stats.lock() {
+        *slot = Some(stats.clone());
+    }
+
+    source_pipeline
+        .whisper_chunks_received
+        .fetch_add(1, Ordering::Relaxed);
+    if chunk.is_final {
+        source_pipeline.final_chunks.fetch_add(1, Ordering::Relaxed);
+    } else {
+        source_pipeline
+            .provisional_chunks
+            .fetch_add(1, Ordering::Relaxed);
+    }
 
     if chunk.pcm.len() < MIN_INFERENCE_SAMPLES {
+        let msg = format!(
+            "Skipped short chunk ({} samples < {})",
+            chunk.pcm.len(),
+            MIN_INFERENCE_SAMPLES
+        );
         if let Ok(mut slot) = last_whisper_result.lock() {
-            *slot = Some(format!(
-                "Skipped short chunk ({} samples < {})",
-                chunk.pcm.len(),
-                MIN_INFERENCE_SAMPLES
-            ));
+            *slot = Some(msg.clone());
+        }
+        if let Ok(mut slot) = source_pipeline.last_whisper_result.lock() {
+            *slot = Some(msg);
         }
         return Ok(());
     }
 
     let source = chunk.source.as_str();
-    let normalized_lang = normalize_language(lang);
     let is_final = chunk.is_final;
-    // Two-stage decoding tradeoff:
-    // - Provisional rolling hypotheses use fast Greedy (beam_size=1) for low live latency.
-    // - Finalized utterances use BeamSearch(3) on full utterance audio for best coherence/accuracy.
-    let mut decoding_config = if is_final {
-        DecodingConfig::default()
-    } else {
-        DecodingConfig::fast_cpu()
-    };
-    decoding_config.custom_initial_prompt = custom_initial_prompt;
+    // Model-aware decoding:
+    // - Oriserve Hinglish Swift uses greedy (`beam=1`, `temp_inc=0.0`, no prompt) and
+    //   `language="en"` per Run 3 benchmark results (1.86x faster than "auto" with identical Roman output).
+    // - Other Whisper models retain existing two-stage decoding unchanged.
+    let decoding_config =
+        decoding_config_for_model(loaded_model_name, is_final, custom_initial_prompt);
+    let whisper_lang = resolve_whisper_language_for_model(lang, loaded_model_name);
     let queue_wait_ms = chunk.timestamp.elapsed().as_millis() as u64;
     let window_ms = (chunk.pcm.len() as u64 * 1000) / chunk.sample_rate.max(1) as u64;
     let inference_start = Instant::now();
-    let report = match eng.transcribe_with_config(&chunk.pcm, lang, &decoding_config) {
+    let inference_result = match worker_session {
+        Some(session) => {
+            session.transcribe_with_config(&chunk.pcm, Some(whisper_lang), &decoding_config)
+        }
+        None => eng.transcribe_with_config(&chunk.pcm, Some(whisper_lang), &decoding_config),
+    };
+    let report = match inference_result {
         Ok(r) => {
             inference_success.fetch_add(1, Ordering::Relaxed);
+            source_pipeline
+                .whisper_inference_success
+                .fetch_add(1, Ordering::Relaxed);
             r
         }
         Err(err) => {
@@ -965,8 +1484,15 @@ fn process_chunk_with_engine(
             if let Ok(mut slot) = last_error.lock() {
                 *slot = Some(err.clone());
             }
+            if let Ok(mut slot) = source_pipeline.last_error.lock() {
+                *slot = Some(err.clone());
+            }
+            let err_summary = format!("ERROR ({}): {}", source, err);
             if let Ok(mut slot) = last_whisper_result.lock() {
-                *slot = Some(format!("ERROR ({}): {}", source, err));
+                *slot = Some(err_summary.clone());
+            }
+            if let Ok(mut slot) = source_pipeline.last_whisper_result.lock() {
+                *slot = Some(err_summary);
             }
             let _ = app.emit(
                 "transcription-error",
@@ -981,33 +1507,38 @@ fn process_chunk_with_engine(
     } else {
         0.0
     };
+    source_pipeline.record_timing(queue_wait_ms, inference_ms, rtf);
 
+    let summary = if report.non_empty_segment_count == 0 {
+        format!(
+            "OK ({}): 0 non-empty (raw={}, lang={}, max_no_speech={:.3}, wait={}ms, infer={}ms, win={}ms, rtf={:.2}x)",
+            if is_final { "final" } else { "provisional" },
+            report.raw_segment_count,
+            report.language_param,
+            report.max_no_speech_prob,
+            queue_wait_ms,
+            inference_ms,
+            window_ms,
+            rtf
+        )
+    } else {
+        format!(
+            "OK ({}): {} sub-seg (lang={}, max_no_speech={:.3}, wait={}ms, infer={}ms, win={}ms, rtf={:.2}x)",
+            if is_final { "final" } else { "provisional" },
+            report.non_empty_segment_count,
+            report.language_param,
+            report.max_no_speech_prob,
+            queue_wait_ms,
+            inference_ms,
+            window_ms,
+            rtf
+        )
+    };
     if let Ok(mut slot) = last_whisper_result.lock() {
-        *slot = Some(if report.non_empty_segment_count == 0 {
-            format!(
-                "OK ({}): 0 non-empty (raw={}, lang={}, max_no_speech={:.3}, wait={}ms, infer={}ms, win={}ms, rtf={:.2}x)",
-                if is_final { "final" } else { "provisional" },
-                report.raw_segment_count,
-                report.language_param,
-                report.max_no_speech_prob,
-                queue_wait_ms,
-                inference_ms,
-                window_ms,
-                rtf
-            )
-        } else {
-            format!(
-                "OK ({}): {} sub-seg (lang={}, max_no_speech={:.3}, wait={}ms, infer={}ms, win={}ms, rtf={:.2}x)",
-                if is_final { "final" } else { "provisional" },
-                report.non_empty_segment_count,
-                report.language_param,
-                report.max_no_speech_prob,
-                queue_wait_ms,
-                inference_ms,
-                window_ms,
-                rtf
-            )
-        });
+        *slot = Some(summary.clone());
+    }
+    if let Ok(mut slot) = source_pipeline.last_whisper_result.lock() {
+        *slot = Some(summary);
     }
 
     // Merge all valid sub-segments inside this utterance window into ONE coherent
@@ -1049,7 +1580,7 @@ fn process_chunk_with_engine(
         return Ok(());
     }
 
-    let (abs_start_ms, abs_end_ms) = compute_abs_segment_ms(
+    let (rel_start_ms, rel_end_ms) = compute_abs_segment_ms(
         chunk.start_time,
         if min_start_cs == i64::MAX {
             0
@@ -1058,31 +1589,31 @@ fn process_chunk_with_engine(
         },
         max_end_cs,
     );
+    let abs_start_ms = base_timestamp_ms.saturating_add(rel_start_ms);
+    let abs_end_ms = base_timestamp_ms
+        .saturating_add(rel_end_ms)
+        .max(abs_start_ms);
 
     let seg_id = if chunk.utterance_id > 0 {
-        format!("utt-{}-{}", source, chunk.utterance_id)
+        format_session_segment_id(source, session_epoch, chunk.utterance_id)
     } else {
         format!("seg-{}", segment_counter.fetch_add(1, Ordering::SeqCst))
     };
 
-    let existing_segments = store.get_segments(source);
-    let cleaned =
-        match existing_segments.iter().rev().find(|existing| {
-            existing.source == source && existing.is_final && existing.id != seg_id
-        }) {
-            Some(prev) if abs_start_ms <= prev.end_timestamp.saturating_add(700) => {
-                if prev.text.trim().eq_ignore_ascii_case(collapsed.trim()) {
-                    return Ok(());
-                }
-                strip_overlap_prefix(&prev.text, &collapsed)
-            }
-            _ => collapsed,
-        };
-    if cleaned.is_empty() {
+    // O(1) tail lookup scoped to the current `session_epoch` so restarted sessions
+    // never collide with or strip words against a previous session's final utterance.
+    let Some(cleaned) = resolve_whisper_overlap_text(
+        store,
+        source,
+        session_epoch,
+        &seg_id,
+        abs_start_ms,
+        collapsed,
+    ) else {
         return Ok(());
-    }
+    };
 
-    let lang_label = normalized_lang.unwrap_or("auto");
+    let lang_label = resolve_segment_language_label(lang, loaded_model_name);
     store.upsert_segment(
         &seg_id,
         source,
@@ -1094,9 +1625,17 @@ fn process_chunk_with_engine(
     );
     if is_final {
         segments_emitted.fetch_add(1, Ordering::Relaxed);
+        source_pipeline
+            .whisper_segments_emitted
+            .fetch_add(1, Ordering::Relaxed);
     }
 
-    // Emit `raw_text` alongside cleaned text for comparison without logging transcript contents.
+    let end_to_end_ms = chunk.captured_at.map(|t| t.elapsed().as_millis() as u64);
+    if let Some(e2e_ms) = end_to_end_ms {
+        source_pipeline.record_emit_latency(chunk.utterance_id, is_final, e2e_ms);
+    }
+
+    // Emit `raw_text` alongside cleaned text and numeric timing metrics without logging transcript contents.
     let _ = app.emit(
         "transcription-segment",
         json!({
@@ -1110,6 +1649,9 @@ fn process_chunk_with_engine(
             "end_timestamp": abs_end_ms,
             "language": lang_label,
             "is_final": is_final,
+            "queue_wait_ms": queue_wait_ms,
+            "inference_ms": inference_ms,
+            "end_to_end_ms": end_to_end_ms,
         }),
     );
     tracing::info!(
@@ -1120,6 +1662,7 @@ fn process_chunk_with_engine(
         window_ms,
         queue_wait_ms,
         inference_ms,
+        end_to_end_ms = end_to_end_ms.unwrap_or(0),
         rtf = format_args!("{:.2}", rtf),
         no_speech_prob = worst_no_speech,
         "Emitted utterance transcription update"
@@ -1140,11 +1683,14 @@ fn spawn_source_ingestion(
     vad_silence_frames: Arc<AtomicU64>,
     last_vad_input_stats: Arc<Mutex<Option<PcmBufferStats>>>,
     last_vad_output_stats: Arc<Mutex<Option<PcmBufferStats>>>,
+    source_pipeline: Arc<SourcePipelineState>,
 ) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name(thread_name.to_string())
         .spawn(move || {
             let scheduler = VadScheduler::new(VadConfig::default());
+            let mut resampler = StatefulResampler::new(16000);
+            let mut last_captured_at: Option<Instant> = None;
             scheduler.start();
             let mut prev_speech = 0u64;
             let mut prev_silence = 0u64;
@@ -1152,21 +1698,37 @@ fn spawn_source_ingestion(
             while running.load(Ordering::SeqCst) {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(frame) => {
+                        let captured_at = frame.captured_at;
+                        if captured_at.is_some() {
+                            last_captured_at = captured_at;
+                        }
                         let in_stats =
                             PcmBufferStats::from_f32(&frame.samples, frame.sample_rate, 1);
                         if let Ok(mut slot) = last_vad_input_stats.try_lock() {
+                            *slot = Some(in_stats.clone());
+                        }
+                        if let Ok(mut slot) = source_pipeline.last_vad_input_stats.try_lock() {
                             *slot = Some(in_stats);
                         }
-                        if let Some(chunk) =
-                            scheduler.ingest_audio(source, frame.samples, frame.sample_rate)
-                        {
+                        if let Some(chunk) = scheduler.ingest_audio_with_resampler(
+                            source,
+                            &frame.samples,
+                            frame.sample_rate,
+                            &mut resampler,
+                        ) {
                             let out_stats =
                                 PcmBufferStats::from_f32(&chunk.pcm, chunk.sample_rate, 1);
                             if let Ok(mut slot) = last_vad_output_stats.lock() {
+                                *slot = Some(out_stats.clone());
+                            }
+                            if let Ok(mut slot) = source_pipeline.last_vad_output_stats.lock() {
                                 *slot = Some(out_stats);
                             }
                             if chunk.pcm.len() >= MIN_INFERENCE_SAMPLES {
                                 vad_counter.fetch_add(1, Ordering::Relaxed);
+                                source_pipeline
+                                    .vad_chunks_emitted
+                                    .fetch_add(1, Ordering::Relaxed);
                                 let duration_ms = (chunk.pcm.len() as u64 * 1000) / 16000;
                                 tracing::info!(
                                     source = %source,
@@ -1177,13 +1739,14 @@ fn spawn_source_ingestion(
                                     start_samples = chunk.start_time,
                                     "Submitting live audio window to Whisper queue"
                                 );
-                                producer.try_send_utterance(
+                                producer.try_send_utterance_timed(
                                     source.to_string(),
                                     chunk.pcm,
                                     chunk.start_time,
                                     16000,
                                     chunk.utterance_id,
                                     chunk.is_final,
+                                    captured_at,
                                 );
                             }
                         }
@@ -1212,10 +1775,16 @@ fn spawn_source_ingestion(
             if let Some(chunk) = scheduler.flush_if_speech(source) {
                 let out_stats = PcmBufferStats::from_f32(&chunk.pcm, chunk.sample_rate, 1);
                 if let Ok(mut slot) = last_vad_output_stats.lock() {
+                    *slot = Some(out_stats.clone());
+                }
+                if let Ok(mut slot) = source_pipeline.last_vad_output_stats.lock() {
                     *slot = Some(out_stats);
                 }
                 if chunk.pcm.len() >= MIN_INFERENCE_SAMPLES {
                     vad_counter.fetch_add(1, Ordering::Relaxed);
+                    source_pipeline
+                        .vad_chunks_emitted
+                        .fetch_add(1, Ordering::Relaxed);
                     let duration_ms = (chunk.pcm.len() as u64 * 1000) / 16000;
                     tracing::info!(
                         source = %source,
@@ -1225,13 +1794,14 @@ fn spawn_source_ingestion(
                         duration_ms,
                         "Flushing trailing speech window on stop"
                     );
-                    producer.try_send_utterance(
+                    producer.try_send_utterance_timed(
                         source.to_string(),
                         chunk.pcm,
                         chunk.start_time,
                         16000,
                         chunk.utterance_id,
                         true,
+                        last_captured_at,
                     );
                 }
             }
@@ -1242,7 +1812,306 @@ fn spawn_source_ingestion(
 /// Starts the live incremental transcription pipeline against the already
 /// loaded Whisper engine and existing `AudioManager` singleton.
 /// Reused by both the dashboard command and the Floating Widget session toggle.
+/// Dispatches to the true streaming English engine when active and compatible,
+/// or falls back cleanly to the existing Phase 1 Whisper pipeline.
 pub fn start_pipeline_for_app(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    language: Option<String>,
+) -> Result<(), String> {
+    let preferred_engine = state
+        .active_engine
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(AsrEngineKind::Whisper);
+    let streaming_lang = state
+        .streaming_engine
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|e| e.language().to_string()));
+    let streaming_loaded = streaming_lang.is_some();
+    let whisper_loaded = state.engine.lock().map(|g| g.is_some()).unwrap_or(false);
+    let norm_lang = normalize_language(language.as_deref());
+    let is_english_compatible = match language.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        None => true,
+        Some(ref s) if s.is_empty() || s == "en" || s == "english" || s == "auto" => true,
+        _ => norm_lang == Some("en"),
+    };
+    let is_hindi_requested = norm_lang == Some("hi");
+
+    if preferred_engine == AsrEngineKind::SherpaOnnxStreaming && streaming_loaded {
+        let eng_lang = streaming_lang.as_deref().unwrap_or("en");
+        if (eng_lang == "en" && is_english_compatible) || (eng_lang == "hi" && is_hindi_requested) {
+            return start_streaming_pipeline_for_app(app, state, Some(eng_lang.to_string()));
+        }
+        if whisper_loaded {
+            return start_whisper_pipeline_for_app(app, state, language);
+        }
+        return Err(if is_hindi_requested {
+            "Loaded streaming model is English-only. Select 'indic-lekhan-hi' or switch to Whisper for Hindi transcription."
+                .to_string()
+        } else if eng_lang == "hi" {
+            "Loaded streaming model is Hindi-only ('indic-lekhan-hi'). Select an English Zipformer model or switch to Whisper."
+                .to_string()
+        } else {
+            "Streaming Zipformer does not support Hinglish yet. Switch to Whisper for Hinglish transcription."
+                .to_string()
+        });
+    }
+
+    if whisper_loaded {
+        return start_whisper_pipeline_for_app(app, state, language);
+    }
+    if streaming_loaded {
+        let eng_lang = streaming_lang.as_deref().unwrap_or("en");
+        if (eng_lang == "en" && is_english_compatible) || (eng_lang == "hi" && is_hindi_requested) {
+            return start_streaming_pipeline_for_app(app, state, Some(eng_lang.to_string()));
+        }
+    }
+
+    Err("No transcription engine initialized. Download and initialize a streaming model or Whisper model first.".to_string())
+}
+
+fn spawn_streaming_worker_thread(
+    thread_name: &str,
+    source: &'static str,
+    language: String,
+    session_epoch: u64,
+    base_timestamp_ms: u64,
+    rx: std::sync::mpsc::Receiver<crate::audio::PcmFrame>,
+    running: Arc<AtomicBool>,
+    stream: Box<dyn crate::transcription::streaming_asr::AsrStream>,
+    app: tauri::AppHandle,
+    store: Arc<TranscriptStore>,
+    source_pipeline: Arc<SourcePipelineState>,
+    total_segments_emitted: Arc<AtomicU64>,
+    last_error: Arc<Mutex<Option<String>>>,
+) -> Result<JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name(thread_name.to_string())
+        .spawn(move || {
+            let source_label = source.to_string();
+            let app_err = app.clone();
+            let err_pipe = Arc::clone(&source_pipeline);
+            let shared_err = Arc::clone(&last_error);
+
+            let final_stats = run_streaming_source_worker(
+                source,
+                &language,
+                AsrEngineKind::SherpaOnnxStreaming,
+                rx,
+                running,
+                stream,
+                move |res, stats| {
+                    let seg_id =
+                        format_session_segment_id(&res.source, session_epoch, res.utterance_id);
+                    let start_ts_ms = base_timestamp_ms.saturating_add(res.start_timestamp_ms);
+                    let end_ts_ms = base_timestamp_ms
+                        .saturating_add(res.end_timestamp_ms)
+                        .max(start_ts_ms);
+                    store.upsert_segment_detailed(
+                        &seg_id,
+                        &res.source,
+                        res.full_text.clone(),
+                        start_ts_ms,
+                        end_ts_ms,
+                        Some(res.language.clone()),
+                        res.is_final,
+                        Some(res.confirmed_text.clone()),
+                        if res.provisional_text.is_empty() {
+                            None
+                        } else {
+                            Some(res.provisional_text.clone())
+                        },
+                        Some(res.engine.clone()),
+                    );
+
+                    source_pipeline
+                        .streaming_frames_processed
+                        .store(stats.frames_processed, Ordering::Relaxed);
+                    source_pipeline
+                        .partial_updates_emitted
+                        .store(stats.partial_updates_emitted, Ordering::Relaxed);
+                    source_pipeline
+                        .duplicate_updates_suppressed
+                        .store(stats.duplicate_updates_suppressed, Ordering::Relaxed);
+                    source_pipeline.record_timing(
+                        res.queue_wait_ms,
+                        res.inference_ms,
+                        stats.last_rtf,
+                    );
+                    source_pipeline.record_update_interval(res.update_interval_ms);
+                    if let Some(e2e_ms) = res.end_to_end_ms {
+                        source_pipeline.record_emit_latency(res.utterance_id, res.is_final, e2e_ms);
+                    }
+                    if res.is_final {
+                        source_pipeline
+                            .whisper_segments_emitted
+                            .fetch_add(1, Ordering::Relaxed);
+                        total_segments_emitted.fetch_add(1, Ordering::Relaxed);
+                    }
+
+                    let _ = app.emit(
+                        "transcription-segment",
+                        json!({
+                            "segment_id": seg_id,
+                            "utterance_id": res.utterance_id,
+                            "source": res.source,
+                            "text": res.full_text,
+                            "confirmed_text": res.confirmed_text,
+                            "provisional_text": res.provisional_text,
+                            "start_timestamp": start_ts_ms,
+                            "end_timestamp": end_ts_ms,
+                            "language": res.language,
+                            "is_final": res.is_final,
+                            "engine": res.engine,
+                            "queue_wait_ms": res.queue_wait_ms,
+                            "inference_ms": res.inference_ms,
+                            "end_to_end_ms": res.end_to_end_ms,
+                            "update_interval_ms": res.update_interval_ms,
+                        }),
+                    );
+                    tracing::info!(
+                        segment_id = %seg_id,
+                        source = %res.source,
+                        is_final = res.is_final,
+                        queue_wait_ms = res.queue_wait_ms,
+                        inference_ms = res.inference_ms,
+                        end_to_end_ms = res.end_to_end_ms.unwrap_or(0),
+                        update_interval_ms = res.update_interval_ms.unwrap_or(0),
+                        rtf = format_args!("{:.2}", stats.last_rtf),
+                        "Emitted streaming ASR update"
+                    );
+                },
+                move |src, err| {
+                    if let Ok(mut slot) = err_pipe.last_error.lock() {
+                        *slot = Some(err.clone());
+                    }
+                    if let Ok(mut slot) = shared_err.lock() {
+                        *slot = Some(err.clone());
+                    }
+                    let _ = app_err.emit(
+                        "transcription-error",
+                        json!({ "source": src, "error": err }),
+                    );
+                },
+            );
+
+            tracing::info!(
+                source = %source_label,
+                frames_processed = final_stats.frames_processed,
+                partials = final_stats.partial_updates_emitted,
+                finals = final_stats.final_segments_emitted,
+                "Streaming ASR worker exited cleanly"
+            );
+        })
+        .map_err(|e| format!("Failed to spawn {} streaming worker: {}", source, e))
+}
+
+fn start_streaming_pipeline_for_app(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    language: Option<String>,
+) -> Result<(), String> {
+    let eng = state.try_begin_streaming_pipeline_start()?;
+    let active_lang = language
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| eng.language().to_string());
+    state.reset_pipeline_diagnostics();
+    state.set_active_language(Some(active_lang.clone()));
+
+    let mic_stream = eng.create_stream("microphone").map_err(|e| {
+        let _ = state.stop_pipeline_workers();
+        e.to_string()
+    })?;
+    let sys_stream = eng.create_stream("system").map_err(|e| {
+        let _ = state.stop_pipeline_workers();
+        e.to_string()
+    })?;
+
+    let (mic_rx, system_rx) = match get_audio_manager().lock() {
+        Ok(mut audio_mgr) => (
+            audio_mgr.setup_mic_pcm_sink(),
+            audio_mgr.setup_system_pcm_sink(),
+        ),
+        Err(e) => {
+            let _ = state.stop_pipeline_workers();
+            return Err(format!("Failed to lock audio manager: {}", e));
+        }
+    };
+
+    let store = Arc::new(state.transcript_store.clone());
+    let session_epoch = state.next_session_epoch();
+    let mic_base_ts_ms = store.max_end_timestamp("microphone");
+    let sys_base_ts_ms = store.max_end_timestamp("system");
+
+    let mic_handle = match spawn_streaming_worker_thread(
+        "mic-streaming-worker",
+        "microphone",
+        active_lang.clone(),
+        session_epoch,
+        mic_base_ts_ms,
+        mic_rx,
+        Arc::clone(&state.transcription_running),
+        mic_stream,
+        app.clone(),
+        Arc::clone(&store),
+        Arc::clone(&state.mic_pipeline),
+        Arc::clone(&state.whisper_segments_emitted),
+        Arc::clone(&state.last_inference_error),
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = state.stop_pipeline_workers();
+            return Err(e);
+        }
+    };
+    if let Ok(mut slot) = state.mic_ingestion_task.lock() {
+        *slot = Some(mic_handle);
+    }
+
+    let sys_handle = match spawn_streaming_worker_thread(
+        "system-streaming-worker",
+        "system",
+        active_lang.clone(),
+        session_epoch,
+        sys_base_ts_ms,
+        system_rx,
+        Arc::clone(&state.transcription_running),
+        sys_stream,
+        app.clone(),
+        Arc::clone(&store),
+        Arc::clone(&state.system_pipeline),
+        Arc::clone(&state.whisper_segments_emitted),
+        Arc::clone(&state.last_inference_error),
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = state.stop_pipeline_workers();
+            return Err(e);
+        }
+    };
+    if let Ok(mut slot) = state.system_ingestion_task.lock() {
+        *slot = Some(sys_handle);
+    }
+
+    let _ = app.emit(
+        "transcription-status",
+        json!({
+            "state": "running",
+            "active_engine": AsrEngineKind::SherpaOnnxStreaming.as_str(),
+            "model_id": eng.model_id(),
+            "active_language": active_lang,
+            "segments_total": state.whisper_segments_emitted.load(Ordering::Relaxed),
+        }),
+    );
+
+    Ok(())
+}
+
+/// Starts the live incremental Whisper pipeline against the already loaded
+/// Whisper engine and existing `AudioManager` singleton.
+fn start_whisper_pipeline_for_app(
     app: &tauri::AppHandle,
     state: &AppState,
     language: Option<String>,
@@ -1286,6 +2155,9 @@ pub fn start_pipeline_for_app(
     let running_sys = Arc::clone(&state.transcription_running);
 
     let store = Arc::new(state.transcript_store.clone());
+    let session_epoch = state.next_session_epoch();
+    let mic_base_ts_ms = store.max_end_timestamp("microphone");
+    let sys_base_ts_ms = store.max_end_timestamp("system");
     let app_clone = app.clone();
     let seg_counter = Arc::clone(&state.segment_counter);
     let chunks_received = Arc::clone(&state.whisper_chunks_received);
@@ -1294,14 +2166,35 @@ pub fn start_pipeline_for_app(
     let last_whisper_input_stats = Arc::clone(&state.last_whisper_input_stats);
     let last_whisper_result = Arc::clone(&state.last_whisper_result);
     let last_error = Arc::clone(&state.last_inference_error);
+    let mic_pipeline = Arc::clone(&state.mic_pipeline);
+    let system_pipeline = Arc::clone(&state.system_pipeline);
     let metrics_ref = Arc::clone(&state.queue_metrics);
     state.set_active_language(language);
     let active_language = Arc::clone(&state.active_language);
     let custom_prompt = Arc::clone(&state.custom_initial_prompt);
+    let loaded_model_name = state.loaded_model_name.lock().ok().and_then(|g| g.clone());
+    let loaded_model_for_worker = loaded_model_name.clone();
+    let active_lang_snapshot = active_language
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| "auto".to_string());
+    let effective_whisper_lang = resolve_whisper_language_for_model(
+        Some(&active_lang_snapshot),
+        loaded_model_name.as_deref(),
+    );
 
     let whisper_handle = match std::thread::Builder::new()
         .name("whisper-worker".to_string())
         .spawn(move || {
+            // Reuse one WhisperState across chunks to avoid per-inference allocations.
+            let mut worker_session = match eng.create_worker_session() {
+                Ok(session) => Some(session),
+                Err(err) => {
+                    eprintln!("Failed to initialize reusable Whisper session: {}", err);
+                    None
+                }
+            };
             while running_whisper.load(Ordering::SeqCst) || consumer.len() > 0 {
                 let chunk = match consumer.recv_timeout(Duration::from_millis(100)) {
                     Some(c) => c,
@@ -1310,12 +2203,21 @@ pub fn start_pipeline_for_app(
 
                 let current_lang = active_language.lock().ok().and_then(|g| g.clone());
                 let current_prompt = custom_prompt.lock().ok().and_then(|g| g.clone());
+                let (source_pipeline, source_base_ts_ms) = if chunk.source == "system" {
+                    (&system_pipeline, sys_base_ts_ms)
+                } else {
+                    (&mic_pipeline, mic_base_ts_ms)
+                };
 
                 chunks_received.fetch_add(1, Ordering::Relaxed);
                 let chunk_ms = (chunk.pcm.len() as u64 * 1000) / chunk.sample_rate.max(1) as u64;
                 let inference_start = Instant::now();
                 let res = process_chunk_with_engine(
                     &eng,
+                    worker_session.as_mut(),
+                    loaded_model_for_worker.as_deref(),
+                    session_epoch,
+                    source_base_ts_ms,
                     &chunk,
                     current_lang.as_deref(),
                     current_prompt,
@@ -1327,6 +2229,7 @@ pub fn start_pipeline_for_app(
                     &last_whisper_input_stats,
                     &last_whisper_result,
                     &last_error,
+                    source_pipeline,
                 );
                 let duration_ns = inference_start.elapsed().as_nanos() as u64;
                 let duration_ms = duration_ns / 1_000_000;
@@ -1363,6 +2266,7 @@ pub fn start_pipeline_for_app(
         Arc::clone(&state.vad_silence_frames),
         Arc::clone(&state.last_vad_input_stats),
         Arc::clone(&state.last_vad_output_stats),
+        Arc::clone(&state.mic_pipeline),
     ) {
         Ok(h) => h,
         Err(e) => {
@@ -1386,6 +2290,7 @@ pub fn start_pipeline_for_app(
         Arc::clone(&state.vad_silence_frames),
         Arc::clone(&state.last_vad_input_stats),
         Arc::clone(&state.last_vad_output_stats),
+        Arc::clone(&state.system_pipeline),
     ) {
         Ok(h) => h,
         Err(e) => {
@@ -1402,7 +2307,10 @@ pub fn start_pipeline_for_app(
         "transcription-status",
         json!({
             "state": "running",
-            "active_language": state.active_language.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| "auto".to_string()),
+            "active_engine": AsrEngineKind::Whisper.as_str(),
+            "model_id": loaded_model_name,
+            "active_language": active_lang_snapshot,
+            "effective_whisper_lang": effective_whisper_lang,
             "segments_total": state.whisper_segments_emitted.load(Ordering::Relaxed),
         }),
     );
@@ -1475,4 +2383,1105 @@ pub async fn stop_transcription_pipeline_command(
     );
 
     outcome
+}
+
+#[tauri::command]
+pub fn list_streaming_models_command(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<StreamingModelCatalogItem>, String> {
+    if state
+        .model_manager
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        let dir = default_models_dir(&app)?;
+        state.ensure_model_manager(dir)?;
+    }
+    let models_dir = state.models_dir()?;
+    Ok(StreamingModelManager::new(models_dir).list_catalog())
+}
+
+#[tauri::command]
+pub fn get_streaming_model_status_command(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    model_id: Option<String>,
+) -> Result<StreamingModelStatus, String> {
+    if state
+        .model_manager
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        if let Ok(dir) = default_models_dir(&app) {
+            let _ = state.ensure_model_manager(dir);
+        }
+    }
+    let id = model_id.unwrap_or_else(|| DEFAULT_STREAMING_MODEL_ID.to_string());
+    let (models_root, model_downloaded) = match state.models_dir() {
+        Ok(dir) => {
+            let mgr = StreamingModelManager::new(dir);
+            let exists = mgr.resolve_model_paths(&id).is_ok();
+            (Some(mgr.models_root().display().to_string()), exists)
+        }
+        Err(_) => (None, false),
+    };
+    let loaded_model_id = state
+        .loaded_streaming_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let engine_ready = state
+        .streaming_engine
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    let whisper_engine_ready = state.engine.lock().map(|g| g.is_some()).unwrap_or(false);
+    let active_engine = state
+        .active_engine
+        .lock()
+        .map(|g| g.as_str().to_string())
+        .unwrap_or_else(|_| AsrEngineKind::Whisper.as_str().to_string());
+
+    Ok(StreamingModelStatus {
+        active_engine,
+        model_id: id,
+        model_downloaded,
+        engine_ready,
+        loaded_model_id,
+        initializing: state.streaming_initializing.load(Ordering::SeqCst),
+        models_root,
+        whisper_engine_ready,
+    })
+}
+
+#[tauri::command]
+pub async fn download_streaming_model_command(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<String, String> {
+    if state
+        .model_manager
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        let dir = default_models_dir(&app)?;
+        state.ensure_model_manager(dir)?;
+    }
+    if StreamingModelManager::spec(&model_id).is_none() {
+        return Err(format!("Unsupported streaming model '{}'.", model_id));
+    }
+    let models_dir = state.models_dir()?;
+    let cancel_flag = state.register_streaming_download(&model_id)?;
+    let _guard = DownloadGuard {
+        active_downloads: &state.active_streaming_downloads,
+        model_name: model_id.clone(),
+    };
+
+    let app_clone = app.clone();
+    let id_clone = model_id.clone();
+    let flag_clone = Arc::clone(&cancel_flag);
+
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        let mgr = StreamingModelManager::new(models_dir);
+        mgr.download_model_with_progress(&id_clone, &flag_clone, |progress| {
+            let _ = app_clone.emit("streaming-download-progress", &progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("Streaming model download task failed: {}", e))??;
+
+    Ok(resolved.model_dir.display().to_string())
+}
+
+#[tauri::command]
+pub fn cancel_streaming_model_download_command(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<bool, String> {
+    state.cancel_streaming_download(&model_id)
+}
+
+pub const STREAMING_INIT_TIMEOUT_SECS: u64 = 45;
+
+pub(crate) fn init_streaming_asr_with_loader<F, S>(
+    state: &AppState,
+    model_id: &str,
+    timeout: Duration,
+    mut on_stage: S,
+    loader: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<Arc<dyn StreamingAsrEngine>, String> + Send + 'static,
+    S: FnMut(&str, Option<&str>),
+{
+    on_stage("requested", None);
+    if state.pipeline_phase() != PipelinePhase::Idle {
+        let err =
+            "Cannot initialize streaming ASR engine while transcription pipeline is running or stopping"
+                .to_string();
+        on_stage("failed", Some(&err));
+        return Err(err);
+    }
+
+    {
+        let already_loaded = state
+            .streaming_engine
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_some();
+        let loaded_id = state
+            .loaded_streaming_model_id
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if already_loaded && loaded_id.as_deref() == Some(model_id) {
+            if let Ok(mut active) = state.active_engine.lock() {
+                *active = AsrEngineKind::SherpaOnnxStreaming;
+            }
+            on_stage("ready", None);
+            return Ok(());
+        }
+    }
+
+    let _init_guard = match InitGuard::try_acquire(&state.streaming_initializing) {
+        Ok(g) => g,
+        Err(err) => {
+            on_stage("failed", Some(&err));
+            return Err(err);
+        }
+    };
+
+    on_stage("recognizer_starting", None);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawn_res = std::thread::Builder::new()
+        .name("sherpa-init".to_string())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(loader))
+                .unwrap_or_else(|_| {
+                    Err("Streaming ASR initialization panicked inside native loader.".to_string())
+                });
+            let _ = tx.send(result);
+        });
+
+    if let Err(e) = spawn_res {
+        let err = format!("Failed to spawn streaming ASR initialization thread: {}", e);
+        on_stage("failed", Some(&err));
+        return Err(err);
+    }
+
+    let engine = match rx.recv_timeout(timeout) {
+        Ok(Ok(eng)) => eng,
+        Ok(Err(err)) => {
+            on_stage("failed", Some(&err));
+            return Err(err);
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let err = format!(
+                "Streaming ASR initialization timed out after {}s. Check model files, available RAM, and runtime DLLs.",
+                timeout.as_secs()
+            );
+            on_stage("failed", Some(&err));
+            return Err(err);
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let err = "Streaming ASR initialization thread exited unexpectedly.".to_string();
+            on_stage("failed", Some(&err));
+            return Err(err);
+        }
+    };
+
+    on_stage("recognizer_ready", None);
+    // Verify independent per-source stream creation succeeds before declaring Ready.
+    let mic_probe = engine.create_stream("init-mic-probe").map_err(|e| {
+        let err = format!("Streaming microphone stream probe failed: {}", e);
+        on_stage("failed", Some(&err));
+        err
+    })?;
+    drop(mic_probe);
+    let sys_probe = engine.create_stream("init-sys-probe").map_err(|e| {
+        let err = format!("Streaming system-audio stream probe failed: {}", e);
+        on_stage("failed", Some(&err));
+        err
+    })?;
+    drop(sys_probe);
+    on_stage("stream_verified", None);
+
+    // Mutual exclusion: release Whisper weights only AFTER streaming engine is verified ready.
+    let _ = state.try_clear_engine();
+    if let Err(err) = state.try_store_streaming_engine(model_id, engine) {
+        on_stage("failed", Some(&err));
+        return Err(err);
+    }
+    on_stage("ready", None);
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize, Default)]
+pub struct StartSessionOptions {
+    pub engine: Option<String>,
+    pub model_id: Option<String>,
+    pub language: Option<String>,
+    /// When true (Assistant Panel / Floating Widget / Sidebar), start configured
+    /// microphone and system-audio devices independently. When false (Settings
+    /// Start Transcription), require at least one audio source already active or
+    /// auto-start only if requested.
+    #[serde(default = "default_true")]
+    pub start_audio: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn parse_engine_kind(raw: &str) -> Option<AsrEngineKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sherpa_onnx_streaming" | "streaming" | "sherpa" => {
+            Some(AsrEngineKind::SherpaOnnxStreaming)
+        }
+        "whisper" => Some(AsrEngineKind::Whisper),
+        _ => None,
+    }
+}
+
+/// Pure engine/model resolution shared by Assistant Panel, Floating Widget,
+/// Sidebar, and Settings. Falls back from streaming Zipformer to Whisper when
+/// the user explicitly selects Hindi or Hinglish (since Zipformer is English-only).
+pub(crate) fn resolve_target_engine_and_model(
+    requested_engine: Option<&str>,
+    requested_model: Option<&str>,
+    requested_language: Option<&str>,
+    state_engine: AsrEngineKind,
+    persisted_engine: &str,
+    persisted_streaming_model: &str,
+    persisted_whisper_model: &str,
+    streaming_loaded_model: Option<&str>,
+    whisper_loaded_model: Option<&str>,
+) -> (AsrEngineKind, String, String) {
+    let language = requested_language
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "en".to_string());
+
+    let mut target_engine = requested_engine
+        .and_then(parse_engine_kind)
+        .or_else(|| {
+            if streaming_loaded_model.is_some()
+                && state_engine == AsrEngineKind::SherpaOnnxStreaming
+            {
+                Some(AsrEngineKind::SherpaOnnxStreaming)
+            } else if whisper_loaded_model.is_some() && state_engine == AsrEngineKind::Whisper {
+                Some(AsrEngineKind::Whisper)
+            } else {
+                parse_engine_kind(persisted_engine)
+            }
+        })
+        .unwrap_or(state_engine);
+
+    // Hinglish stays on Whisper (out of scope for Phase 2).
+    // For Hindi (`hi`/`hindi`), use streaming ONLY when the caller explicitly
+    // targets `indic-lekhan-hi` (never route Hindi into an English-only Zipformer).
+    let wants_hindi_streaming = matches!(language.as_str(), "hi" | "hindi")
+        && (requested_model.map(str::trim).is_some_and(|m| {
+            m == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+        }) || (requested_model.is_none()
+            && streaming_loaded_model
+                == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID))
+            || (requested_model.is_none()
+                && streaming_loaded_model.is_none()
+                && persisted_streaming_model
+                    == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID));
+
+    if target_engine == AsrEngineKind::SherpaOnnxStreaming {
+        if language == "hinglish"
+            || (matches!(language.as_str(), "hi" | "hindi") && !wants_hindi_streaming)
+        {
+            target_engine = AsrEngineKind::Whisper;
+        }
+    }
+
+    let model_id = match target_engine {
+        AsrEngineKind::SherpaOnnxStreaming => {
+            if matches!(language.as_str(), "hi" | "hindi") {
+                crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID.to_string()
+            } else {
+                requested_model
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty()
+                            && !matches!(
+                                *s,
+                                "base" | "small" | "medium" | HINGLISH_SWIFT_MODEL_NAME
+                            )
+                            && *s != crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+                    })
+                    .map(str::to_string)
+                    .or_else(|| {
+                        streaming_loaded_model
+                            .filter(|m| {
+                                *m != crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+                            })
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| {
+                        if persisted_streaming_model.trim().is_empty()
+                            || persisted_streaming_model
+                                == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+                        {
+                            DEFAULT_STREAMING_MODEL_ID.to_string()
+                        } else {
+                            persisted_streaming_model.to_string()
+                        }
+                    })
+            }
+        }
+        AsrEngineKind::Whisper => {
+            if language == "hinglish" {
+                requested_model
+                    .map(str::trim)
+                    .filter(|s| {
+                        matches!(*s, "base" | "small" | "medium" | HINGLISH_SWIFT_MODEL_NAME)
+                    })
+                    .map(str::to_string)
+                    .unwrap_or_else(|| HINGLISH_SWIFT_MODEL_NAME.to_string())
+            } else {
+                requested_model
+                    .map(str::trim)
+                    .filter(|s| {
+                        matches!(*s, "base" | "small" | "medium" | HINGLISH_SWIFT_MODEL_NAME)
+                    })
+                    .map(str::to_string)
+                    .or_else(|| whisper_loaded_model.map(str::to_string))
+                    .unwrap_or_else(|| {
+                        if matches!(
+                            persisted_whisper_model,
+                            "base" | "small" | "medium" | HINGLISH_SWIFT_MODEL_NAME
+                        ) {
+                            persisted_whisper_model.to_string()
+                        } else {
+                            "base".to_string()
+                        }
+                    })
+            }
+        }
+    };
+
+    let resolved_lang = match target_engine {
+        AsrEngineKind::SherpaOnnxStreaming => {
+            if model_id == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID {
+                "hi".to_string()
+            } else {
+                "en".to_string()
+            }
+        }
+        AsrEngineKind::Whisper => language,
+    };
+
+    (target_engine, model_id, resolved_lang)
+}
+
+/// Pure, hardware-free coordinator used to unit-test the exact centralized
+/// start lifecycle across Assistant Panel and Settings.
+#[cfg(test)]
+pub(crate) fn run_session_start_lifecycle<FE, FM, FS, FP>(
+    already_running: bool,
+    start_audio: bool,
+    mut ensure_engine: FE,
+    mut start_mic: FM,
+    mut start_system: FS,
+    mut start_pipeline: FP,
+) -> Result<(bool, bool, Vec<String>), String>
+where
+    FE: FnMut() -> Result<(), String>,
+    FM: FnMut() -> Result<(), String>,
+    FS: FnMut() -> Result<(), String>,
+    FP: FnMut() -> Result<(), String>,
+{
+    let mut warnings = Vec::new();
+    if already_running {
+        return Ok((true, true, warnings));
+    }
+
+    ensure_engine()?;
+
+    let mut mic_ok = false;
+    let mut sys_ok = false;
+    if start_audio {
+        match start_mic() {
+            Ok(()) => mic_ok = true,
+            Err(e) => warnings.push(format!("Microphone: {}", e)),
+        }
+        match start_system() {
+            Ok(()) => sys_ok = true,
+            Err(e) => warnings.push(format!("System audio: {}", e)),
+        }
+        if !mic_ok && !sys_ok {
+            return Err(warnings.join(" | "));
+        }
+    }
+
+    start_pipeline()?;
+    Ok((mic_ok, sys_ok, warnings))
+}
+
+fn persist_asr_setting(
+    storage: &crate::storage::StorageState,
+    engine: Option<AsrEngineKind>,
+    streaming_model: Option<&str>,
+    whisper_model: Option<&str>,
+) {
+    if let Ok(stores) = storage.stores() {
+        if let Ok(res) = stores.settings.load() {
+            let mut settings = res.settings;
+            if let Some(eng) = engine {
+                settings.asr_engine = eng.as_str().to_string();
+            }
+            if let Some(id) = streaming_model.filter(|s| !s.trim().is_empty()) {
+                settings.streaming_model = id.trim().to_string();
+            }
+            if let Some(m) = whisper_model
+                .filter(|s| matches!(*s, "base" | "small" | "medium" | HINGLISH_SWIFT_MODEL_NAME))
+            {
+                settings.whisper_model = m.to_string();
+            }
+            let _ = stores.settings.save(settings);
+        }
+    }
+}
+
+fn configured_device(storage: &crate::storage::StorageState, is_mic: bool) -> Option<String> {
+    storage
+        .stores()
+        .ok()
+        .and_then(|s| s.settings.load().ok())
+        .and_then(|res| {
+            let raw = if is_mic {
+                res.settings.selected_mic
+            } else {
+                res.settings.selected_system_device
+            };
+            let trimmed = raw?.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+}
+
+fn emit_transcription_state(app: &tauri::AppHandle, state: &str, engine: &str, model_id: &str) {
+    let _ = app.emit(
+        "transcription-status",
+        json!({
+            "state": state,
+            "active_engine": engine,
+            "model_id": model_id,
+        }),
+    );
+}
+
+/// Ensures the resolved ASR engine and model are initialized and genuinely ready.
+/// Reuses an already-loaded engine/model with zero reload. Never silently
+/// downloads missing models.
+pub async fn ensure_selected_engine_ready(
+    app: &tauri::AppHandle,
+    tx_state: &AppState,
+    storage: &crate::storage::StorageState,
+    requested_engine: Option<&str>,
+    requested_model: Option<&str>,
+    requested_language: Option<&str>,
+) -> Result<(AsrEngineKind, String, String), String> {
+    let persisted = storage
+        .stores()
+        .ok()
+        .and_then(|s| s.settings.load().ok())
+        .map(|r| r.settings)
+        .unwrap_or_default();
+
+    let state_engine = tx_state
+        .active_engine
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(AsrEngineKind::Whisper);
+    let streaming_loaded = tx_state
+        .loaded_streaming_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let whisper_loaded = tx_state
+        .loaded_model_name
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let state_lang = tx_state.active_language.lock().ok().and_then(|g| g.clone());
+
+    let effective_req_lang = requested_language.or_else(|| {
+        let inferred_engine = requested_engine
+            .and_then(parse_engine_kind)
+            .or_else(|| {
+                if streaming_loaded.is_some() && state_engine == AsrEngineKind::SherpaOnnxStreaming
+                {
+                    Some(AsrEngineKind::SherpaOnnxStreaming)
+                } else if whisper_loaded.is_some() && state_engine == AsrEngineKind::Whisper {
+                    Some(AsrEngineKind::Whisper)
+                } else {
+                    parse_engine_kind(&persisted.asr_engine)
+                }
+            })
+            .unwrap_or(state_engine);
+
+        if inferred_engine == AsrEngineKind::SherpaOnnxStreaming {
+            if streaming_loaded.as_deref()
+                == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
+                || (streaming_loaded.is_none()
+                    && persisted.streaming_model
+                        == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
+                || requested_model
+                    == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
+            {
+                Some("hi")
+            } else {
+                Some("en")
+            }
+        } else {
+            state_lang.as_deref().or(Some(persisted.language.as_str()))
+        }
+    });
+
+    let (target_engine, model_id, resolved_lang) = resolve_target_engine_and_model(
+        requested_engine,
+        requested_model,
+        effective_req_lang,
+        state_engine,
+        &persisted.asr_engine,
+        &persisted.streaming_model,
+        &persisted.whisper_model,
+        streaming_loaded.as_deref(),
+        whisper_loaded.as_deref(),
+    );
+
+    if tx_state
+        .model_manager
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        let dir = default_models_dir(app)?;
+        tx_state.ensure_model_manager(dir)?;
+    }
+
+    match target_engine {
+        AsrEngineKind::SherpaOnnxStreaming => {
+            let already_ready = tx_state
+                .streaming_engine
+                .lock()
+                .map(|g| g.is_some())
+                .unwrap_or(false)
+                && streaming_loaded.as_deref() == Some(model_id.as_str());
+            if already_ready {
+                if let Ok(mut active) = tx_state.active_engine.lock() {
+                    *active = AsrEngineKind::SherpaOnnxStreaming;
+                }
+                return Ok((target_engine, model_id, resolved_lang));
+            }
+
+            emit_transcription_state(app, "initializing", target_engine.as_str(), &model_id);
+            init_streaming_asr_for_app(app, tx_state, Some(model_id.clone())).await?;
+            persist_asr_setting(storage, Some(target_engine), Some(&model_id), None);
+        }
+        AsrEngineKind::Whisper => {
+            let already_ready = tx_state.engine.lock().map(|g| g.is_some()).unwrap_or(false)
+                && whisper_loaded.as_deref() == Some(model_id.as_str());
+            if already_ready {
+                if let Ok(mut active) = tx_state.active_engine.lock() {
+                    *active = AsrEngineKind::Whisper;
+                }
+                return Ok((target_engine, model_id, resolved_lang));
+            }
+
+            // Never silently switch to another Whisper model if the requested Hinglish model is missing.
+            let model_path = tx_state.resolve_model_path(&model_id)?;
+            emit_transcription_state(app, "initializing", target_engine.as_str(), &model_id);
+            let _init_guard = InitGuard::try_acquire(&tx_state.engine_initializing)?;
+            let model_path_str = model_path.to_string_lossy().to_string();
+            let engine = tauri::async_runtime::spawn_blocking(move || {
+                TranscriptionEngine::new(&model_path_str)
+            })
+            .await
+            .map_err(|e| format!("Whisper initialization task failed: {}", e))??;
+            let _ = tx_state.try_clear_streaming_engine();
+            tx_state.try_store_engine_named(&model_id, engine)?;
+            if let Ok(mut active) = tx_state.active_engine.lock() {
+                *active = AsrEngineKind::Whisper;
+            }
+            persist_asr_setting(storage, Some(target_engine), None, Some(&model_id));
+        }
+    }
+
+    Ok((target_engine, model_id, resolved_lang))
+}
+
+/// Centralized session start workflow used by Assistant Panel, Floating Widget,
+/// Sidebar, and Settings Start Transcription.
+/// Guarantees:
+/// - Idempotent when already running (no duplicate workers).
+/// - Serialized against concurrent clicks via `session_starting`.
+/// - Auto-initializes the selected ASR engine before claiming Ready/Running.
+/// - Starts mic and system audio independently (failure of one never blocks the other).
+/// - Never reports transcription started if engine init or worker launch fails.
+pub async fn start_complete_transcription_session(
+    app: &tauri::AppHandle,
+    tx_state: &AppState,
+    win_state: &crate::windows::WindowsState,
+    storage: &crate::storage::StorageState,
+    options: StartSessionOptions,
+) -> Result<crate::windows::OverlaySessionState, String> {
+    let _start_guard = InitGuard::try_acquire(&tx_state.session_starting)?;
+
+    if tx_state.pipeline_phase() == PipelinePhase::Running {
+        let status = AudioManager::get_status();
+        if options.start_audio && !status.mic_active && !status.system_audio_active {
+            let mic_dev = configured_device(storage, true);
+            let _ = AudioManager::start_microphone(mic_dev);
+            let sys_dev = configured_device(storage, false);
+            let _ = AudioManager::start_system_audio(sys_dev);
+        }
+        win_state.set_session_active(true);
+        let snap = win_state.overlay_session_state(app);
+        let _ = app.emit("overlay-session-state", &snap);
+        return Ok(snap);
+    }
+
+    let (engine_kind, model_id, resolved_lang) = match ensure_selected_engine_ready(
+        app,
+        tx_state,
+        storage,
+        options.engine.as_deref(),
+        options.model_id.as_deref(),
+        options.language.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            emit_transcription_state(
+                app,
+                "error",
+                options.engine.as_deref().unwrap_or("unknown"),
+                options.model_id.as_deref().unwrap_or(""),
+            );
+            let _ = app.emit(
+                "transcription-error",
+                json!({ "source": "engine", "error": err }),
+            );
+            return Err(err);
+        }
+    };
+
+    if options.start_audio {
+        let status = AudioManager::get_status();
+        let mut source_errors = Vec::new();
+        let mut any_active = status.mic_active || status.system_audio_active;
+
+        if !status.mic_active {
+            let mic_dev = configured_device(storage, true);
+            match AudioManager::start_microphone(mic_dev.clone()) {
+                Ok(_) => any_active = true,
+                Err(err) if mic_dev.is_some() && err.contains("not found") => {
+                    match AudioManager::start_microphone(None) {
+                        Ok(_) => any_active = true,
+                        Err(e2) => source_errors.push(format!("Microphone: {}", e2)),
+                    }
+                }
+                Err(err) => source_errors.push(format!("Microphone: {}", err)),
+            }
+        }
+
+        if !status.system_audio_active {
+            let sys_dev = configured_device(storage, false);
+            match AudioManager::start_system_audio(sys_dev.clone()) {
+                Ok(_) => any_active = true,
+                Err(err) if sys_dev.is_some() && err.contains("not found") => {
+                    match AudioManager::start_system_audio(None) {
+                        Ok(_) => any_active = true,
+                        Err(e2) => source_errors.push(format!("System audio: {}", e2)),
+                    }
+                }
+                Err(err) => source_errors.push(format!("System audio: {}", err)),
+            }
+        }
+
+        if !any_active {
+            let combined = if source_errors.is_empty() {
+                "No audio input source could be started.".to_string()
+            } else {
+                source_errors.join(" | ")
+            };
+            win_state.set_session_active(false);
+            emit_transcription_state(app, "error", engine_kind.as_str(), &model_id);
+            let _ = app.emit(
+                "transcription-error",
+                json!({ "source": "audio", "error": combined }),
+            );
+            let _ = app.emit(
+                "overlay-session-state",
+                win_state.overlay_session_state(app),
+            );
+            return Err(combined);
+        }
+
+        if !source_errors.is_empty() {
+            // One source failed while the other succeeded: report warning without halting session.
+            let _ = app.emit(
+                "transcription-error",
+                json!({ "source": "audio", "error": source_errors.join(" | ") }),
+            );
+        }
+    } else {
+        let status = AudioManager::get_status();
+        if !status.mic_active && !status.system_audio_active {
+            let err =
+                "Enable Microphone or System Audio before starting transcription.".to_string();
+            emit_transcription_state(app, "error", engine_kind.as_str(), &model_id);
+            return Err(err);
+        }
+    }
+
+    if let Err(err) = start_pipeline_for_app(app, tx_state, Some(resolved_lang)) {
+        emit_transcription_state(app, "error", engine_kind.as_str(), &model_id);
+        let _ = app.emit(
+            "transcription-error",
+            json!({ "source": "pipeline", "error": err }),
+        );
+        return Err(err);
+    }
+
+    win_state.set_session_active(true);
+    let snap = win_state.overlay_session_state(app);
+    let _ = app.emit("overlay-session-state", &snap);
+    Ok(snap)
+}
+
+/// Centralized session stop workflow shared by Assistant Panel, Floating Widget,
+/// Sidebar, and Settings. Flushes trailing speech safely before closing workers.
+pub async fn stop_complete_transcription_session(
+    app: &tauri::AppHandle,
+    tx_state: &AppState,
+    win_state: &crate::windows::WindowsState,
+    stop_audio: bool,
+) -> Result<crate::windows::OverlaySessionState, String> {
+    if tx_state.pipeline_phase() != PipelinePhase::Idle {
+        let _ = app.emit(
+            "transcription-status",
+            json!({
+                "state": "finalizing",
+                "segments_total": tx_state.whisper_segments_emitted.load(Ordering::Relaxed),
+            }),
+        );
+        let app_clone = app.clone();
+        let stop_res = tauri::async_runtime::spawn_blocking(move || {
+            let s = app_clone.state::<AppState>();
+            s.stop_pipeline_workers()
+        })
+        .await
+        .map_err(|e| format!("Pipeline shutdown task failed: {}", e))?;
+        if let Err(err) = stop_res {
+            tracing::warn!(error = %err, "Pipeline shutdown reported error");
+        }
+        let segments_total = tx_state.whisper_segments_emitted.load(Ordering::Relaxed);
+        let _ = app.emit(
+            "transcription-status",
+            json!({ "state": "stopped", "segments_total": segments_total }),
+        );
+        let _ = app.emit(
+            "transcription-finalized",
+            json!({ "segments_total": segments_total, "ok": true }),
+        );
+    }
+
+    if stop_audio {
+        AudioManager::stop_all()?;
+        AudioManager::clear_all_pcm_sinks();
+        win_state.set_session_active(false);
+    } else {
+        let st = AudioManager::get_status();
+        win_state.set_session_active(st.mic_active || st.system_audio_active);
+    }
+
+    let snap = win_state.overlay_session_state(app);
+    let _ = app.emit("overlay-session-state", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn start_complete_session_command(
+    app: tauri::AppHandle,
+    tx_state: State<'_, AppState>,
+    win_state: State<'_, crate::windows::WindowsState>,
+    storage: State<'_, crate::storage::StorageState>,
+    options: Option<StartSessionOptions>,
+) -> Result<crate::windows::OverlaySessionState, String> {
+    start_complete_transcription_session(
+        &app,
+        &tx_state,
+        &win_state,
+        &storage,
+        options.unwrap_or_default(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_complete_session_command(
+    app: tauri::AppHandle,
+    tx_state: State<'_, AppState>,
+    win_state: State<'_, crate::windows::WindowsState>,
+    stop_audio: Option<bool>,
+) -> Result<crate::windows::OverlaySessionState, String> {
+    stop_complete_transcription_session(&app, &tx_state, &win_state, stop_audio.unwrap_or(false))
+        .await
+}
+
+pub async fn init_streaming_asr_for_app(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    model_id: Option<String>,
+) -> Result<(), String> {
+    let id = model_id.unwrap_or_else(|| DEFAULT_STREAMING_MODEL_ID.to_string());
+    let emit_stage = {
+        let app_clone = app.clone();
+        let id_clone = id.clone();
+        move |stage: &str, error: Option<&str>| {
+            tracing::info!(
+                model_id = %id_clone,
+                stage,
+                error = error.unwrap_or(""),
+                "Streaming ASR initialization stage"
+            );
+            eprintln!(
+                "[streaming-init] model={} stage={}{}",
+                id_clone,
+                stage,
+                error.map(|e| format!(" error={}", e)).unwrap_or_default()
+            );
+            let _ = app_clone.emit(
+                "streaming-init-status",
+                json!({
+                    "model_id": id_clone,
+                    "stage": stage,
+                    "error": error,
+                }),
+            );
+        }
+    };
+
+    if state.pipeline_phase() != PipelinePhase::Idle {
+        let err =
+            "Cannot initialize streaming ASR engine while transcription pipeline is running or stopping"
+                .to_string();
+        emit_stage("failed", Some(&err));
+        return Err(err);
+    }
+
+    {
+        let already_loaded = state
+            .streaming_engine
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_some();
+        let loaded_id = state
+            .loaded_streaming_model_id
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        if already_loaded && loaded_id.as_deref() == Some(id.as_str()) {
+            if let Ok(mut active) = state.active_engine.lock() {
+                *active = AsrEngineKind::SherpaOnnxStreaming;
+            }
+            emit_stage("ready", None);
+            return Ok(());
+        }
+    }
+
+    emit_stage("requested", None);
+
+    if state
+        .model_manager
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        let dir = default_models_dir(&app).map_err(|e| {
+            emit_stage("failed", Some(&e));
+            e
+        })?;
+        state.ensure_model_manager(dir).map_err(|e| {
+            emit_stage("failed", Some(&e));
+            e
+        })?;
+    }
+
+    let models_dir = state.models_dir().map_err(|e| {
+        emit_stage("failed", Some(&e));
+        e
+    })?;
+    let resolved = StreamingModelManager::new(models_dir)
+        .resolve_model_paths(&id)
+        .map_err(|e| {
+            emit_stage("failed", Some(&e));
+            e
+        })?;
+    emit_stage("model_path_resolved", None);
+
+    let cfg = AsrConfig::for_sherpa(
+        &resolved.spec.id,
+        &resolved.model_dir.display().to_string(),
+        resolved.spec.chunk_ms,
+    );
+
+    let _reset_guard = match InitGuard::try_acquire(&state.streaming_initializing) {
+        Ok(g) => g,
+        Err(err) => {
+            emit_stage("failed", Some(&err));
+            return Err(err);
+        }
+    };
+
+    emit_stage("model_files_validated", None);
+    let timeout = Duration::from_secs(STREAMING_INIT_TIMEOUT_SECS);
+    let id_for_thread = id.clone();
+    let app_for_thread = app.clone();
+    let init_res = tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawn_err = std::thread::Builder::new()
+            .name("sherpa-init".to_string())
+            .spawn(move || {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = app_for_thread.emit(
+                        "streaming-init-status",
+                        json!({ "model_id": id_for_thread, "stage": "recognizer_starting", "error": null }),
+                    );
+                    SherpaOnnxEngine::from_resolved_paths(&resolved, cfg).map_err(|e| e.to_string())
+                }))
+                .unwrap_or_else(|_| {
+                    Err("Streaming ASR initialization panicked inside native loader.".to_string())
+                });
+                let _ = tx.send(res);
+            });
+        if let Err(e) = spawn_err {
+            return Err(format!(
+                "Failed to spawn streaming ASR initialization thread: {}",
+                e
+            ));
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(res) => res,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                "Streaming ASR initialization timed out after {}s. Check model files, available RAM, and runtime DLLs.",
+                timeout.as_secs()
+            )),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("Streaming ASR initialization thread exited unexpectedly.".to_string())
+            }
+        }
+    })
+    .await
+    .map_err(|e| {
+        let err = format!("Streaming ASR init task failed: {}", e);
+        emit_stage("failed", Some(&err));
+        err
+    })?;
+
+    let engine = match init_res {
+        Ok(e) => Arc::new(e) as Arc<dyn StreamingAsrEngine>,
+        Err(err) => {
+            emit_stage("failed", Some(&err));
+            return Err(err);
+        }
+    };
+
+    emit_stage("recognizer_ready", None);
+    let mic_probe = engine.create_stream("init-mic-probe").map_err(|e| {
+        let err = format!("Streaming microphone stream probe failed: {}", e);
+        emit_stage("failed", Some(&err));
+        err
+    })?;
+    drop(mic_probe);
+    let sys_probe = engine.create_stream("init-sys-probe").map_err(|e| {
+        let err = format!("Streaming system-audio stream probe failed: {}", e);
+        emit_stage("failed", Some(&err));
+        err
+    })?;
+    drop(sys_probe);
+    emit_stage("stream_verified", None);
+
+    // Mutual exclusion: release Whisper weights only AFTER streaming engine is verified ready.
+    let _ = state.try_clear_engine();
+    if let Err(err) = state.try_store_streaming_engine(&id, engine) {
+        emit_stage("failed", Some(&err));
+        return Err(err);
+    }
+    emit_stage("ready", None);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn init_streaming_asr_command(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    storage: State<'_, crate::storage::StorageState>,
+    model_id: Option<String>,
+) -> Result<(), String> {
+    let resolved_id = model_id
+        .clone()
+        .unwrap_or_else(|| DEFAULT_STREAMING_MODEL_ID.to_string());
+    init_streaming_asr_for_app(&app, &state, Some(resolved_id.clone())).await?;
+    persist_asr_setting(
+        &storage,
+        Some(AsrEngineKind::SherpaOnnxStreaming),
+        Some(&resolved_id),
+        None,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn unload_streaming_asr_command(state: State<'_, AppState>) -> Result<(), String> {
+    state.try_clear_streaming_engine()
+}
+
+#[tauri::command]
+pub fn set_asr_engine_command(
+    state: State<'_, AppState>,
+    storage: State<'_, crate::storage::StorageState>,
+    engine: String,
+) -> Result<String, String> {
+    if state.pipeline_phase() != PipelinePhase::Idle {
+        return Err("Stop transcription before switching ASR engines.".to_string());
+    }
+    let next = parse_engine_kind(&engine).ok_or_else(|| {
+        format!(
+            "Unsupported ASR engine '{}'. Use 'sherpa_onnx_streaming' or 'whisper'.",
+            engine
+        )
+    })?;
+    *state.active_engine.lock().map_err(|e| e.to_string())? = next;
+    if next == AsrEngineKind::SherpaOnnxStreaming {
+        let lang = state
+            .loaded_streaming_model_id
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|id| id == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
+            .map(|_| "hi")
+            .unwrap_or("en");
+        state.set_active_language(Some(lang.to_string()));
+    }
+    persist_asr_setting(&storage, Some(next), None, None);
+    Ok(next.as_str().to_string())
 }

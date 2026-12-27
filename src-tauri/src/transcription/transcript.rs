@@ -53,8 +53,80 @@ pub fn is_hallucination_artifact(text: &str, no_speech_prob: f32) -> bool {
     !trimmed.chars().any(|c| c.is_alphanumeric())
 }
 
-fn norm_word(word: &str) -> String {
-    word.trim_matches(|c: char| !c.is_alphanumeric())
+/// Returns true for characters belonging inside a word token across Latin,
+/// Devanagari, and common Indic scripts — preserving alphanumeric code points
+/// plus Indic combining/vowel marks (e.g., Devanagari matras `ा`..`ौ`, nukta `़`,
+/// anusvara `ं`, chandrabindu `ँ`, visarga `ः`, virama `्`, ZWJ/ZWNJ).
+/// Identical to `char::is_alphanumeric` for all ASCII input.
+#[inline]
+pub(crate) fn is_token_char(c: char) -> bool {
+    c.is_alphanumeric() || is_indic_combining_mark(c)
+}
+
+#[inline]
+fn is_indic_combining_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        // Devanagari combining/vowel signs, anusvara, chandrabindu, visarga, nukta, virama, Vedic signs
+        0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            // Devanagari Extended & Vedic extensions
+            | 0xA8E0..=0xA8F1
+            | 0x1CD0..=0x1CF9
+            // Zero-width non-joiner / joiner (preserves Indic ligature shaping)
+            | 0x200C..=0x200D
+            // Common Indic scripts (future extensibility)
+            | 0x0980..=0x0983
+            | 0x09BC
+            | 0x09BE..=0x09CD
+            | 0x09D7
+            | 0x09E2..=0x09E3
+            | 0x0A01..=0x0A03
+            | 0x0A3C
+            | 0x0A3E..=0x0A4D
+            | 0x0A51
+            | 0x0A70..=0x0A71
+            | 0x0A75
+            | 0x0A81..=0x0A83
+            | 0x0ABC
+            | 0x0ABE..=0x0ACD
+            | 0x0AE2..=0x0AE3
+            | 0x0AFA..=0x0AFF
+            | 0x0B01..=0x0B03
+            | 0x0B3C
+            | 0x0B3E..=0x0B4D
+            | 0x0B55..=0x0B57
+            | 0x0B62..=0x0B63
+            | 0x0B82
+            | 0x0BBE..=0x0BCD
+            | 0x0BD7
+            | 0x0C00..=0x0C04
+            | 0x0C3C
+            | 0x0C3E..=0x0C4D
+            | 0x0C55..=0x0C56
+            | 0x0C62..=0x0C63
+            | 0x0C81..=0x0C83
+            | 0x0CBC
+            | 0x0CBE..=0x0CCD
+            | 0x0CD5..=0x0CD6
+            | 0x0CE2..=0x0CE3
+            | 0x0D00..=0x0D03
+            | 0x0D3B..=0x0D3C
+            | 0x0D3E..=0x0D4D
+            | 0x0D57
+            | 0x0D62..=0x0D63
+    )
+}
+
+/// Unicode-safe word normalization used strictly for token comparison (never
+/// replaces displayed transcript text). Preserves Devanagari combining marks,
+/// Latin letters, digits, and technical symbols (`+`, `#`) such as `C++`/`C#`,
+/// while trimming sentence punctuation including Devanagari danda (`।`, `॥`).
+/// For existing ASCII English words, behavior is byte-for-byte identical.
+pub(crate) fn norm_word(word: &str) -> String {
+    word.trim_matches(|c: char| !is_token_char(c) && !matches!(c, '+' | '#'))
         .to_lowercase()
 }
 
@@ -170,6 +242,9 @@ impl TranscriptStore {
             end_timestamp: end,
             language,
             is_final,
+            confirmed_text: None,
+            provisional_text: None,
+            engine: None,
         };
 
         let target_lock = match source {
@@ -192,6 +267,7 @@ impl TranscriptStore {
     /// utterance updates replace previous provisional hypotheses and are cleanly
     /// promoted to finalized segments without fragmenting transcript history).
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_segment(
         &self,
         id: &str,
@@ -201,6 +277,25 @@ impl TranscriptStore {
         end: u64,
         language: Option<String>,
         is_final: bool,
+    ) {
+        self.upsert_segment_detailed(
+            id, source, text, start, end, language, is_final, None, None, None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_segment_detailed(
+        &self,
+        id: &str,
+        source: &str,
+        text: String,
+        start: u64,
+        end: u64,
+        language: Option<String>,
+        is_final: bool,
+        confirmed_text: Option<String>,
+        provisional_text: Option<String>,
+        engine: Option<String>,
     ) {
         let target_lock = match source {
             "microphone" => Some(self.mic_segments.clone()),
@@ -220,6 +315,9 @@ impl TranscriptStore {
             end_timestamp: end,
             language,
             is_final,
+            confirmed_text,
+            provisional_text,
+            engine,
         };
 
         let mut segments = lock
@@ -249,6 +347,50 @@ impl TranscriptStore {
         } else {
             Vec::new()
         }
+    }
+
+    /// Returns only the latest finalized segment for `source` without cloning
+    /// the entire session transcript history (O(1) steady-state lookup).
+    pub fn last_final_segment(
+        &self,
+        source: &str,
+        exclude_id: Option<&str>,
+    ) -> Option<TranscriptionSegment> {
+        let target_lock = match source {
+            "microphone" => &self.mic_segments,
+            "system" => &self.system_segments,
+            _ => return None,
+        };
+        let segments = target_lock
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        segments
+            .iter()
+            .rev()
+            .find(|seg| {
+                seg.source == source && seg.is_final && exclude_id.is_none_or(|id| seg.id != id)
+            })
+            .cloned()
+    }
+
+    /// Returns the maximum `end_timestamp` across stored segments for `source`,
+    /// or `0` if none exist. Used to compute a monotonic session timestamp base
+    /// so restarted sessions never reset to `0 ms` relative to prior entries.
+    pub fn max_end_timestamp(&self, source: &str) -> u64 {
+        let target_lock = match source {
+            "microphone" => &self.mic_segments,
+            "system" => &self.system_segments,
+            _ => return 0,
+        };
+        let segments = target_lock
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        segments
+            .iter()
+            .filter(|seg| seg.source == source)
+            .map(|seg| seg.end_timestamp)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn clear(&self) {

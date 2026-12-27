@@ -68,6 +68,14 @@ export async function stopTranscriptionPipeline() {
   return invoke("stop_transcription_pipeline_command");
 }
 
+export async function startCompleteSession(options = {}) {
+  return invoke("start_complete_session_command", { options });
+}
+
+export async function stopCompleteSession(stopAudio = false) {
+  return invoke("stop_complete_session_command", { stopAudio });
+}
+
 export async function getTranscript(source) {
   return invoke("get_transcript_command", { source });
 }
@@ -86,6 +94,34 @@ export async function setTranscriptionLanguage(language) {
 
 export async function setTranscriptionPrompt(prompt) {
   return invoke("set_transcription_prompt_command", { prompt: prompt || null });
+}
+
+export async function listStreamingModels() {
+  return invoke("list_streaming_models_command");
+}
+
+export async function getStreamingModelStatus(modelId = "zipformer-en-2023-06-26") {
+  return invoke("get_streaming_model_status_command", { modelId });
+}
+
+export async function downloadStreamingModel(modelId) {
+  return invoke("download_streaming_model_command", { modelId });
+}
+
+export async function cancelStreamingModelDownload(modelId) {
+  return invoke("cancel_streaming_model_download_command", { modelId });
+}
+
+export async function initStreamingAsr(modelId = "zipformer-en-2023-06-26") {
+  return invoke("init_streaming_asr_command", { modelId });
+}
+
+export async function unloadStreamingAsr() {
+  return invoke("unload_streaming_asr_command");
+}
+
+export async function setAsrEngine(engine) {
+  return invoke("set_asr_engine_command", { engine });
 }
 
 export async function getLlmProviders() {

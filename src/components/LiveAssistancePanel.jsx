@@ -556,13 +556,17 @@ export function LiveAssistancePanel() {
             )}
           </span>
           <span className="ol-subbar__item mono">
-            {transcriptionState === "finalizing"
-              ? "Finalizing…"
-              : transcriptionState === "running"
-                ? "Live transcribing"
-                : sessionActive
-                  ? "Audio active"
-                  : "Audio idle"}{" "}
+            {transcriptionState === "initializing"
+              ? "Initializing engine…"
+              : transcriptionState === "error"
+                ? "Engine error"
+                : transcriptionState === "finalizing"
+                  ? "Finalizing…"
+                  : transcriptionState === "running"
+                    ? "Live transcribing"
+                    : sessionActive
+                      ? "Audio active"
+                      : "Audio idle"}{" "}
             · {transcripts.length} segment
             {transcripts.length === 1 ? "" : "s"}
           </span>
@@ -637,7 +641,7 @@ export function LiveAssistancePanel() {
                     </div>
                     <div className="ol-empty__title">No transcript segments yet</div>
                     <div className="ol-empty__desc">
-                      Start audio capture and initialize Whisper in the dashboard to stream live microphone and system audio here.
+                      Click Start in the floating bar or dashboard to initialize the selected speech engine and stream live microphone and system audio here.
                     </div>
                   </div>
                 ) : (
@@ -690,7 +694,21 @@ export function LiveAssistancePanel() {
                             </button>
                           )}
                         </div>
-                        <p className="ol-tx-row__text">{seg.text}</p>
+                        <p className="ol-tx-row__text">
+                          {!seg.is_final && (seg.confirmed_text || seg.provisional_text) ? (
+                            <>
+                              {seg.confirmed_text && <span>{seg.confirmed_text}</span>}
+                              {seg.confirmed_text && seg.provisional_text && " "}
+                              {seg.provisional_text && (
+                                <span style={{ opacity: 0.72, fontStyle: "italic" }}>
+                                  {seg.provisional_text}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            seg.text
+                          )}
+                        </p>
                       </div>
                     );
                   })

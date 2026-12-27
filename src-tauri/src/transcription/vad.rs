@@ -2,7 +2,7 @@
 // Provides lightweight, CPU-friendly energy/zero-crossing rate VAD and speech-aware
 // buffering to segment audio streams before Whisper transcription.
 
-use crate::transcription::audio_processor::{AudioChunk, AudioProcessor};
+use crate::transcription::audio_processor::{AudioChunk, AudioProcessor, StatefulResampler};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -58,7 +58,9 @@ impl VadDetector {
 }
 
 /// Default interval between live provisional hypotheses while speech continues.
-pub const DEFAULT_PROVISIONAL_INTERVAL_MS: u32 = 1800;
+/// Lowered from 1800 ms to 1000 ms for faster Phase 1 time-to-first-text while
+/// remaining conservative for 4C/8T CPU headroom alongside single-worker Whisper.
+pub const DEFAULT_PROVISIONAL_INTERVAL_MS: u32 = 1000;
 /// Hard ceiling for a single utterance so long monologues still finalize
 /// promptly with bounded memory and CPU cost.
 pub const DEFAULT_MAX_UTTERANCE_MS: u32 = 10000;
@@ -157,6 +159,23 @@ impl VadScheduler {
         self.silence_frames.load(Ordering::Relaxed)
     }
 
+    /// Ingest PCM audio using a caller-owned `StatefulResampler` so consecutive
+    /// chunks resample continuously with no boundary glitches or phase resets.
+    pub fn ingest_audio_with_resampler(
+        &self,
+        source: &str,
+        pcm: &[f32],
+        sample_rate: u32,
+        resampler: &mut StatefulResampler,
+    ) -> Option<AudioChunk> {
+        if !self.is_running() || pcm.is_empty() || sample_rate == 0 {
+            return None;
+        }
+
+        let resampled = resampler.process(pcm, sample_rate);
+        self.ingest_resampled_16k(source, resampled)
+    }
+
     /// Ingest PCM audio for a source. Performs speech activity detection and
     /// speech-aware chunking. Returns `Some(AudioChunk)` when a complete speech
     /// segment or max-duration chunk is ready.
@@ -171,6 +190,10 @@ impl VadScheduler {
         }
 
         let pcm = AudioProcessor::resample_to_16khz(&pcm, sample_rate);
+        self.ingest_resampled_16k(source, pcm)
+    }
+
+    fn ingest_resampled_16k(&self, source: &str, pcm: Vec<f32>) -> Option<AudioChunk> {
         if pcm.is_empty() {
             return None;
         }
@@ -308,7 +331,7 @@ impl VadScheduler {
         }
 
         // Emit a non-destructive rolling provisional snapshot while speech is active
-        // so live text appears within ~1.8s without fragmenting the finalized utterance.
+        // so live text appears within ~1.0s without fragmenting the finalized utterance.
         if self.config.enabled
             && state.speech_active
             && state.speech_sample_count >= min_speech_samples

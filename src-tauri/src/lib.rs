@@ -78,6 +78,30 @@ pub fn run() {
                 .and_then(|stores| stores.settings.load().ok())
                 .map(|res| res.settings)
                 .unwrap_or_default();
+            {
+                let tx_state = app_handle.state::<AppState>();
+                let restored_kind =
+                    commands::transcription::parse_engine_kind(&loaded_settings.asr_engine);
+                if let Some(kind) = restored_kind {
+                    if let Ok(mut active) = tx_state.active_engine.lock() {
+                        *active = kind;
+                    }
+                }
+                if restored_kind
+                    == Some(transcription::streaming_asr::AsrEngineKind::SherpaOnnxStreaming)
+                {
+                    let lang = if loaded_settings.streaming_model
+                        == transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+                    {
+                        "hi"
+                    } else {
+                        "en"
+                    };
+                    tx_state.set_active_language(Some(lang.to_string()));
+                } else {
+                    tx_state.set_active_language(Some(loaded_settings.language.clone()));
+                }
+            }
             win_state.apply_startup_preferences(app_handle, &loaded_settings);
             Ok(())
         })
@@ -106,6 +130,15 @@ pub fn run() {
             commands::transcription::get_pipeline_diagnostics_command,
             commands::transcription::set_transcription_language_command,
             commands::transcription::set_transcription_prompt_command,
+            commands::transcription::list_streaming_models_command,
+            commands::transcription::get_streaming_model_status_command,
+            commands::transcription::download_streaming_model_command,
+            commands::transcription::cancel_streaming_model_download_command,
+            commands::transcription::init_streaming_asr_command,
+            commands::transcription::unload_streaming_asr_command,
+            commands::transcription::set_asr_engine_command,
+            commands::transcription::start_complete_session_command,
+            commands::transcription::stop_complete_session_command,
             commands::intelligence::get_llm_providers_command,
             commands::intelligence::get_provider_health_command,
             commands::intelligence::reset_provider_health_command,

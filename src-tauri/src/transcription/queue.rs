@@ -17,6 +17,8 @@ pub struct QueueMetricsSnapshot {
     pub enqueued_chunks: u64,
     pub dequeued_chunks: u64,
     pub dropped_chunks: u64,
+    #[serde(default)]
+    pub coalesced_chunks: u64,
     pub total_inference_duration_ns: u64,
     pub last_wait_time_ms: u64,
 }
@@ -31,6 +33,7 @@ pub struct QueueMetrics {
     pub total_inference_duration_ns: AtomicU64,
     pub total_latency_ns: AtomicU64,
     pub dropped_chunks: AtomicU64,
+    pub coalesced_chunks: AtomicU64,
     pub dropped_by_source: Mutex<HashMap<String, u64>>,
 }
 
@@ -52,6 +55,7 @@ impl QueueMetrics {
             total_inference_duration_ns: AtomicU64::new(0),
             total_latency_ns: AtomicU64::new(0),
             dropped_chunks: AtomicU64::new(0),
+            coalesced_chunks: AtomicU64::new(0),
             dropped_by_source: Mutex::new(HashMap::new()),
         }
     }
@@ -77,6 +81,10 @@ impl QueueMetrics {
         self.dropped_chunks.fetch_add(count, Ordering::Relaxed);
     }
 
+    pub fn record_coalesced(&self, count: u64) {
+        self.coalesced_chunks.fetch_add(count, Ordering::Relaxed);
+    }
+
     pub fn reset(&self) {
         self.current_depth.store(0, Ordering::Relaxed);
         self.max_depth.store(0, Ordering::Relaxed);
@@ -87,6 +95,7 @@ impl QueueMetrics {
         self.total_inference_duration_ns.store(0, Ordering::Relaxed);
         self.total_latency_ns.store(0, Ordering::Relaxed);
         self.dropped_chunks.store(0, Ordering::Relaxed);
+        self.coalesced_chunks.store(0, Ordering::Relaxed);
         if let Ok(mut dropped) = self.dropped_by_source.lock() {
             dropped.clear();
         }
@@ -99,6 +108,7 @@ impl QueueMetrics {
             enqueued_chunks: self.enqueued_chunks.load(Ordering::Relaxed),
             dequeued_chunks: self.dequeued_chunks.load(Ordering::Relaxed),
             dropped_chunks: self.dropped_chunks.load(Ordering::Relaxed),
+            coalesced_chunks: self.coalesced_chunks.load(Ordering::Relaxed),
             total_inference_duration_ns: self.total_inference_duration_ns.load(Ordering::Relaxed),
             last_wait_time_ms: self.last_wait_time_ns.load(Ordering::Relaxed) / 1_000_000,
         }
@@ -130,6 +140,8 @@ pub struct QueuedChunk {
     pub utterance_id: u64,
     pub is_final: bool,
     pub timestamp: Instant,
+    /// Optional monotonic capture timestamp correlated from audio callback -> UI emit.
+    pub captured_at: Option<Instant>,
 }
 
 struct SharedQueueState {
@@ -175,6 +187,28 @@ impl InferenceProducer {
         utterance_id: u64,
         is_final: bool,
     ) -> bool {
+        self.try_send_utterance_timed(
+            source,
+            pcm,
+            start_time,
+            sample_rate,
+            utterance_id,
+            is_final,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_send_utterance_timed(
+        &self,
+        source: String,
+        pcm: Vec<f32>,
+        start_time: u64,
+        sample_rate: u32,
+        utterance_id: u64,
+        is_final: bool,
+        captured_at: Option<Instant>,
+    ) -> bool {
         if self.shared.closed.load(Ordering::SeqCst) {
             return false;
         }
@@ -187,6 +221,7 @@ impl InferenceProducer {
             utterance_id,
             is_final,
             timestamp: Instant::now(),
+            captured_at,
         };
 
         let mut buf = match self.shared.buffer.lock() {
@@ -203,6 +238,7 @@ impl InferenceProducer {
                     && existing.source == source
                     && existing.utterance_id == utterance_id
             }) {
+                self.shared.metrics.record_coalesced(1);
                 if !is_final {
                     buf[pos] = queued;
                     drop(buf);

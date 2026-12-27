@@ -27,12 +27,18 @@ import {
   StatusIndicator,
 } from "./ui";
 
+const HINGLISH_MODEL_ID = "hinglish-swift-q5_1";
 const LANGUAGES = ["Hindi", "Hinglish", "English"];
 
 const MODEL_META = {
-  base: { label: "Base", sizeLabel: "~142 MB", note: "Fastest CPU inference, recommended default." },
-  small: { label: "Small", sizeLabel: "~490 MB", note: "Higher accuracy; requires more RAM and CPU." },
-  medium: { label: "Medium", sizeLabel: "~1.5 GB", note: "Highest accuracy; significantly heavier RAM and CPU usage." },
+  base: { label: "Base", sizeLabel: "~142 MB", note: "Fastest general CPU inference, recommended English/multilingual fallback." },
+  small: { label: "Small", sizeLabel: "~490 MB", note: "Higher multilingual accuracy; requires more RAM and CPU." },
+  medium: { label: "Medium", sizeLabel: "~1.5 GB", note: "Highest multilingual accuracy; significantly heavier RAM and CPU usage." },
+  [HINGLISH_MODEL_ID]: {
+    label: "Hinglish Swift",
+    sizeLabel: "59.7 MB",
+    note: "Oriserve Whisper Hindi2Hinglish Swift (Q5_1, Apache-2.0) — Roman Hinglish via language='en' + greedy beam=1.",
+  },
 };
 
 function formatMb(bytes) {
@@ -161,7 +167,21 @@ function TranscriptPanel({
                 </span>
               </div>
 
-              <p className="tx-segment__text">{seg.text}</p>
+              <p className="tx-segment__text">
+                {!seg.is_final && (seg.confirmed_text || seg.provisional_text) ? (
+                  <>
+                    {seg.confirmed_text && <span>{seg.confirmed_text}</span>}
+                    {seg.confirmed_text && seg.provisional_text && " "}
+                    {seg.provisional_text && (
+                      <span style={{ opacity: 0.72, fontStyle: "italic" }}>
+                        {seg.provisional_text}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  seg.text
+                )}
+              </p>
 
               <div className="tx-segment__footer">
                 <Badge variant="neutral">{seg.language || "auto"}</Badge>
@@ -187,6 +207,17 @@ export function TranscriptionWorkspace() {
     downloadStates,
     downloadModel,
     cancelDownload,
+    asrEngine,
+    switchAsrEngine,
+    streamingModelId,
+    setStreamingModelId,
+    streamingCatalog,
+    streamingStatus,
+    streamingDownloadStates,
+    streamingInitStage,
+    downloadStreaming,
+    cancelStreamingDownload,
+    initializeStreaming,
     initializeWhisper,
     startTranscriptionSession,
     stopTranscriptionSession,
@@ -236,6 +267,25 @@ export function TranscriptionWorkspace() {
   const dlFailed = dlState?.status === "failed" || dlState?.status === "cancelled";
   const modelDownloaded = Boolean(modelStatus?.model_exists || catalogEntry?.downloaded);
   const engineReady = Boolean(modelStatus?.engine_ready);
+
+  const isStreamingMode = asrEngine === "sherpa_onnx_streaming";
+  const isHindiStreaming = isStreamingMode && streamingModelId === "indic-lekhan-hi";
+  const handleSelectStreamingModel = (id) => {
+    setStreamingModelId(id);
+    if (id === "indic-lekhan-hi") {
+      setActiveLanguage("Hindi");
+    } else if (activeLanguage === "Hindi" || activeLanguage === "Hinglish") {
+      setActiveLanguage("English");
+    }
+  };
+  const streamEntry = streamingCatalog.find((m) => m.id === streamingModelId);
+  const streamDl = streamingDownloadStates[streamingModelId];
+  const streamDownloading = streamDl?.status === "downloading";
+  const streamDlFailed = streamDl?.status === "failed" || streamDl?.status === "cancelled";
+  const streamDownloaded = Boolean(streamingStatus?.model_downloaded || streamEntry?.downloaded);
+  const streamEngineReady = Boolean(streamingStatus?.engine_ready);
+  const activeEngineReady = isStreamingMode ? streamEngineReady : engineReady;
+  const streamHasPct = typeof streamDl?.percentage === "number" && !Number.isNaN(streamDl.percentage);
 
   const hasExactPercent =
     typeof dlState?.percentage === "number" && !Number.isNaN(dlState.percentage);
@@ -299,8 +349,180 @@ export function TranscriptionWorkspace() {
           </div>
         </div>
 
-        {/* Whisper Model Manager Panel */}
-        <section className="model-panel" aria-label="Whisper model management">
+        {/* ASR Engine Switcher + Model Management */}
+        <section className="model-panel" aria-label="ASR engine and model management">
+          <div className="model-panel__top" style={{ marginBottom: 8 }}>
+            <div className="model-pills" role="group" aria-label="Speech recognition engine">
+              <button
+                type="button"
+                disabled={transcriptionActive || transcriptionBusy || isInitializing}
+                onClick={() => switchAsrEngine("sherpa_onnx_streaming")}
+                className={`model-pill ${isStreamingMode ? "model-pill--active" : ""}`}
+              >
+                <span>Streaming English</span>
+                <span style={{ opacity: 0.7 }}>Zipformer</span>
+              </button>
+              <button
+                type="button"
+                disabled={transcriptionActive || transcriptionBusy || isInitializing}
+                onClick={() => switchAsrEngine("whisper")}
+                className={`model-pill ${!isStreamingMode ? "model-pill--active" : ""}`}
+              >
+                <span>Whisper</span>
+                <span style={{ opacity: 0.7 }}>Multilingual / Fallback</span>
+              </button>
+            </div>
+            <Badge variant="neutral">Runtime download · Not bundled in installer</Badge>
+          </div>
+
+          {isStreamingMode ? (
+            <>
+              <div className="model-panel__top">
+                <div>
+                  <div className="model-panel__heading">
+                    <HardDrive size={15} strokeWidth={1.9} aria-hidden="true" />
+                    <span>
+                      {!streamDownloaded
+                        ? "Streaming English Model Not Downloaded"
+                        : streamEngineReady
+                          ? `Streaming Ready — ${streamEntry?.display_name || streamingModelId}`
+                          : `Streaming Model Downloaded — ${streamEntry?.display_name || streamingModelId}`}
+                    </span>
+                    <Badge variant={streamEngineReady ? "success" : streamDownloaded ? "neutral" : "warning"}>
+                      {streamEngineReady ? "Engine Ready" : streamDownloaded ? "Not Loaded" : formatMb(streamEntry?.total_size_bytes || 0)}
+                    </Badge>
+                  </div>
+                  <p className="model-panel__sub">
+                    {streamEntry?.description || "Streaming Zipformer INT8 English model."}
+                    {streamEntry?.accent_note && (
+                      <>
+                        <br />
+                        {streamEntry.accent_note}
+                      </>
+                    )}
+                    {streamEntry?.attribution && (
+                      <>
+                        <br />
+                        <span style={{ opacity: 0.85 }}>{streamEntry.attribution}</span>
+                      </>
+                    )}
+                    <br />
+                    License: <span className="mono">{streamEntry?.license || "Apache-2.0"}</span> · Script:{" "}
+                    <span className="mono">{streamEntry?.script || (isHindiStreaming ? "Devanagari" : "Latin")}</span> · Chunk step:{" "}
+                    <span className="mono">{streamEntry?.chunk_ms || 320} ms</span> · Est. RAM:{" "}
+                    <span className="mono">~{streamEntry?.approx_ram_mb || 160} MB</span>
+                  </p>
+                </div>
+                <div className="model-pills" role="group" aria-label="Streaming ASR model">
+                  {(streamingCatalog.length > 0
+                    ? streamingCatalog
+                    : [
+                        { id: "zipformer-en-2023-06-26", display_name: "General EN", total_size_bytes: 72654782 },
+                        { id: "zipformer-indian-en", display_name: "Indian EN", total_size_bytes: 70903115 },
+                        { id: "zipformer-en-20M", display_name: "Compact 20M", total_size_bytes: 43649301 },
+                        { id: "indic-lekhan-hi", display_name: "Hindi (hi)", total_size_bytes: 28456119 },
+                      ]
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={streamDownloading || isInitializing || transcriptionActive}
+                      onClick={() => handleSelectStreamingModel(item.id)}
+                      className={`model-pill ${streamingModelId === item.id ? "model-pill--active" : ""}`}
+                    >
+                      <span>
+                        {item.id === "indic-lekhan-hi"
+                          ? "Hindi (hi)"
+                          : item.id === "zipformer-indian-en"
+                            ? "Indian EN"
+                            : item.id === "zipformer-en-20M"
+                              ? "Compact 20M"
+                              : "General EN"}
+                      </span>
+                      <span style={{ opacity: 0.7 }}>{formatMb(item.total_size_bytes)}</span>
+                      {item.downloaded && (
+                        <CheckCircle2 size={12} style={{ color: "var(--success-text)" }} aria-hidden="true" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {streamDownloading && (
+                <div className="ui-progress" role="status" aria-live="polite">
+                  <div className="ui-progress__meta">
+                    <span>Downloading <span className="mono">{streamingModelId}</span>…</span>
+                    <span className="mono">
+                      {formatMb(streamDl.downloaded_bytes)}
+                      {streamDl.total_bytes ? ` / ${formatMb(streamDl.total_bytes)}` : ""}
+                      {streamHasPct ? ` (${Math.round(streamDl.percentage)}%)` : ""}
+                    </span>
+                  </div>
+                  <div className="ui-progress__track">
+                    <div
+                      className={`ui-progress__bar ${streamHasPct ? "" : "ui-progress__bar--indeterminate"}`}
+                      style={streamHasPct ? { width: `${streamDl.percentage}%` } : undefined}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {streamDlFailed && streamDl?.error && (
+                <Callout
+                  tone={streamDl.status === "cancelled" ? "info" : "danger"}
+                  title={streamDl.status === "cancelled" ? "Download cancelled" : "Download failed"}
+                >
+                  {streamDl.error}
+                </Callout>
+              )}
+
+              <div className="model-panel__actions">
+                <span className="inline-meta-row">
+                  <span>
+                    Source: <span className="mono">{streamEntry?.repo_id || "k2-fsa/sherpa-onnx"}</span> · SHA-256 verified ONNX weights
+                  </span>
+                </span>
+                <div className="tx-actions">
+                  {streamDownloading ? (
+                    <Button variant="danger" size="sm" icon={X} onClick={() => cancelStreamingDownload(streamingModelId)}>
+                      Cancel Download
+                    </Button>
+                  ) : !streamDownloaded ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={streamDlFailed ? RotateCcw : Download}
+                      onClick={() => downloadStreaming(streamingModelId)}
+                    >
+                      {streamDlFailed ? "Retry Download" : `Download (${formatMb(streamEntry?.total_size_bytes || 72654782)})`}
+                    </Button>
+                  ) : !streamEngineReady ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={Cpu}
+                      loading={isInitializing}
+                      disabled={transcriptionBusy}
+                      onClick={() => initializeStreaming(streamingModelId).catch(() => {})}
+                    >
+                      {isInitializing
+                        ? streamingInitStage === "recognizer_starting"
+                          ? "Loading recognizer…"
+                          : streamingInitStage === "stream_verified" || streamingInitStage === "recognizer_ready"
+                            ? "Verifying streams…"
+                            : "Initializing…"
+                        : "Initialize Streaming"}
+                    </Button>
+                  ) : (
+                    <Badge variant="success" icon={CheckCircle2}>
+                      Loaded (Whisper unloaded to save RAM)
+                    </Badge>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+          <>
           <div className="model-panel__top">
             <div>
               <div className="model-panel__heading">
@@ -328,7 +550,7 @@ export function TranscriptionWorkspace() {
             </div>
 
             <div className="model-pills" role="group" aria-label="Whisper model size">
-              {["base", "small", "medium"].map((name) => {
+              {["base", "small", "medium", HINGLISH_MODEL_ID].map((name) => {
                 const itemMeta = MODEL_META[name];
                 const itemEntry = modelCatalog.find((m) => m.name === name);
                 const isSelected = selectedModel === name;
@@ -337,7 +559,12 @@ export function TranscriptionWorkspace() {
                     key={name}
                     type="button"
                     disabled={isDownloading || isInitializing || transcriptionActive}
-                    onClick={() => setSelectedModel(name)}
+                    onClick={() => {
+                      setSelectedModel(name);
+                      if (name === HINGLISH_MODEL_ID) {
+                        setActiveLanguage("Hinglish");
+                      }
+                    }}
                     className={`model-pill ${isSelected ? "model-pill--active" : ""}`}
                   >
                     <span>{itemMeta.label}</span>
@@ -358,29 +585,40 @@ export function TranscriptionWorkspace() {
             </Callout>
           )}
 
-          {selectedModel === "base" && (activeLanguage === "Hindi" || activeLanguage === "Hinglish") && (
+          {selectedModel === "base" && activeLanguage === "Hindi" && (
             <Callout tone="info" title="Multilingual accuracy note">
-              <strong>Base</strong> (~142 MB) supports Hindi and auto-detected Hinglish, but has noticeably lower accuracy on Indic scripts and code-switching than <strong>Small</strong> (~490 MB) or <strong>Medium</strong> (~1.5 GB).
+              <strong>Base</strong> (~142 MB) supports Hindi, but has noticeably lower accuracy on Devanagari script than <strong>Small</strong> (~490 MB) or <strong>Medium</strong> (~1.5 GB). For low-latency Hindi streaming, select <strong>Streaming</strong> → <strong>Hindi (hi)</strong>.
             </Callout>
           )}
 
           {activeLanguage === "Hinglish" && (
-            <Callout tone="info" title="Hinglish script output note">
-              Whisper auto-detects code-switched speech and emits its raw multilingual output (English terms stay Latin; Hindi words may appear in Devanagari). A dedicated offline neural Devanagari-to-Roman transliteration model is not bundled yet, so no simplistic character-by-character transliterator is applied.
+            <Callout tone="info" title="Dedicated Hinglish engine — Oriserve Swift Q5_1">
+              Selected model: <strong>{selectedModel === HINGLISH_MODEL_ID ? "Oriserve Whisper Hindi2Hinglish Swift (ggml-hinglish-swift-q5_1.bin, 59.7 MB, Apache-2.0)" : `ggml-${selectedModel}.bin`}</strong>.
+              {selectedModel === HINGLISH_MODEL_ID ? (
+                <>
+                  {" "}Outputs <strong>Roman Hinglish</strong> directly using <code>language=&quot;en&quot;</code> and greedy decoding (<code>beam=1</code>). Uses chunk-based incremental VAD windows (partial updates appear while speaking, <em>not</em> true token-by-token streaming; offline CPU baseline ~4–5 s per window on i5-1135G7). SHA-256 verified before loading.
+                </>
+              ) : (
+                <>
+                  {" "}Switch back to <strong>Hinglish Swift</strong> for dedicated Roman Hinglish output.
+                </>
+              )}
             </Callout>
           )}
 
-          <Input
-            label="Optional initial prompt (advanced)"
-            placeholder={
-              activeLanguage === "Hindi"
-                ? "Default script anchor: हिंदी बातचीत।"
-                : "Optional terminology hint for Hinglish/English (leave empty to avoid bias)"
-            }
-            value={initialPrompt}
-            onChange={(e) => setInitialPrompt(e.target.value)}
-            hint="Updates the running Whisper worker immediately on the next chunk."
-          />
+          {selectedModel !== HINGLISH_MODEL_ID && (
+            <Input
+              label="Optional initial prompt (advanced)"
+              placeholder={
+                activeLanguage === "Hindi"
+                  ? "Default script anchor: हिंदी बातचीत।"
+                  : "Optional terminology hint for Hinglish/English (leave empty to avoid bias)"
+              }
+              value={initialPrompt}
+              onChange={(e) => setInitialPrompt(e.target.value)}
+              hint="Updates the running Whisper worker immediately on the next chunk."
+            />
+          )}
 
           {isDownloading && (
             <div className="ui-progress" role="status" aria-live="polite">
@@ -412,8 +650,16 @@ export function TranscriptionWorkspace() {
           <div className="model-panel__actions">
             <span className="inline-meta-row">
               <span>
-                Source: <span className="mono">ggerganov/whisper.cpp</span> (Hugging Face) · SHA-256:{" "}
-                {catalogEntry?.checksum_available ? "verified" : "upstream checksum not bundled"}
+                Source:{" "}
+                <span className="mono">
+                  {selectedModel === HINGLISH_MODEL_ID
+                    ? "rohitag13/whisper-hindi2Hinglish-swift-GGUF (Apache-2.0)"
+                    : "ggerganov/whisper.cpp"}
+                </span>{" "}
+                (Hugging Face) · SHA-256:{" "}
+                {catalogEntry?.checksum_available || selectedModel === HINGLISH_MODEL_ID
+                  ? "verified"
+                  : "upstream checksum not bundled"}
               </span>
             </span>
 
@@ -454,6 +700,8 @@ export function TranscriptionWorkspace() {
               )}
             </div>
           </div>
+          </>
+          )}
         </section>
 
         {/* Hero Status + Pipeline Controls */}
@@ -465,13 +713,27 @@ export function TranscriptionWorkspace() {
             <div>
               <div className="tx-hero-title">
                 {isInitializing
-                  ? "Initializing Whisper model…"
+                  ? isStreamingMode
+                    ? "Initializing Streaming model…"
+                    : selectedModel === HINGLISH_MODEL_ID
+                      ? "Initializing Hinglish Swift…"
+                      : "Initializing Whisper model…"
                   : transcriptionActive
-                    ? "Transcription pipeline running"
-                    : engineReady && anyAudioActive
+                    ? `Transcription running (${activeLanguage}${!isStreamingMode && selectedModel === HINGLISH_MODEL_ID ? " · Swift" : ""})`
+                    : activeEngineReady && anyAudioActive
                       ? "Ready to transcribe"
-                      : !engineReady
-                        ? "Initialize Whisper to enable transcription"
+                      : !activeEngineReady
+                        ? isStreamingMode
+                          ? streamDownloaded
+                            ? "Ready to auto-initialize Streaming model"
+                            : "Download Streaming model to enable transcription"
+                          : modelDownloaded
+                            ? selectedModel === HINGLISH_MODEL_ID
+                              ? "Ready to auto-initialize Hinglish Swift"
+                              : "Ready to auto-initialize Whisper"
+                            : selectedModel === HINGLISH_MODEL_ID
+                              ? "Download Hinglish Swift (59.7 MB) to enable Hinglish"
+                              : "Download Whisper model to enable transcription"
                         : "Audio capture inactive"}
               </div>
               <div className="tx-hero-sub">
@@ -541,7 +803,12 @@ export function TranscriptionWorkspace() {
                 size="sm"
                 icon={Play}
                 loading={transcriptionBusy && !isInitializing}
-                disabled={!anyAudioActive || !engineReady || transcriptionBusy || isInitializing}
+                disabled={
+                  !anyAudioActive ||
+                  !(isStreamingMode ? streamDownloaded || streamEngineReady : modelDownloaded || engineReady) ||
+                  transcriptionBusy ||
+                  isInitializing
+                }
                 onClick={handleStart}
               >
                 Start Transcription
@@ -568,15 +835,41 @@ export function TranscriptionWorkspace() {
                   {pipelineDiagnostics.running ? "Running" : "Stopped"}
                 </Badge>
                 <Badge variant="neutral">
+                  engine: {pipelineDiagnostics.active_engine || "whisper"}
+                </Badge>
+                <Badge variant="neutral">
                   lang: {pipelineDiagnostics.active_language || "auto"}
                 </Badge>
               </div>
               <div className="inline-meta-row mono" style={{ fontSize: 11 }}>
                 <span>
                   Queue: enq {pipelineDiagnostics.queue?.enqueued_chunks ?? 0} / deq{" "}
-                  {pipelineDiagnostics.queue?.dequeued_chunks ?? 0} / drop{" "}
+                  {pipelineDiagnostics.queue?.dequeued_chunks ?? 0} / coal{" "}
+                  {pipelineDiagnostics.queue?.coalesced_chunks ?? 0} / drop{" "}
                   {pipelineDiagnostics.queue?.dropped_chunks ?? 0}
                 </span>
+                {pipelineDiagnostics.mic_pipeline?.last_ttft_ms != null && (
+                  <span>
+                    Mic TTFT: {pipelineDiagnostics.mic_pipeline.last_ttft_ms} ms
+                    {pipelineDiagnostics.mic_pipeline.last_update_interval_ms != null
+                      ? ` · upd ${pipelineDiagnostics.mic_pipeline.last_update_interval_ms} ms`
+                      : ""}
+                    {pipelineDiagnostics.mic_pipeline.last_finalization_ms != null
+                      ? ` · fin ${pipelineDiagnostics.mic_pipeline.last_finalization_ms} ms`
+                      : ""}
+                  </span>
+                )}
+                {pipelineDiagnostics.system_pipeline?.last_ttft_ms != null && (
+                  <span>
+                    Sys TTFT: {pipelineDiagnostics.system_pipeline.last_ttft_ms} ms
+                    {pipelineDiagnostics.system_pipeline.last_update_interval_ms != null
+                      ? ` · upd ${pipelineDiagnostics.system_pipeline.last_update_interval_ms} ms`
+                      : ""}
+                    {pipelineDiagnostics.system_pipeline.last_finalization_ms != null
+                      ? ` · fin ${pipelineDiagnostics.system_pipeline.last_finalization_ms} ms`
+                      : ""}
+                  </span>
+                )}
                 <span>
                   VAD: speech {pipelineDiagnostics.vad_speech_frames ?? 0} / silence{" "}
                   {pipelineDiagnostics.vad_silence_frames ?? 0}

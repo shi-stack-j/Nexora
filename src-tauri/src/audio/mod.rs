@@ -4,6 +4,7 @@ pub mod microphone;
 pub mod system_audio;
 
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AudioDevice {
@@ -21,13 +22,20 @@ pub struct CaptureStatus {
     pub selected_system_device: Option<String>,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Backwards-compatible combined error field (mic error if present, else system error).
     pub error: Option<String>,
+    #[serde(default)]
+    pub mic_error: Option<String>,
+    #[serde(default)]
+    pub system_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct PcmFrame {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
+    /// Monotonic capture timestamp for end-to-end latency instrumentation.
+    pub captured_at: Option<Instant>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

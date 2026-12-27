@@ -44,10 +44,13 @@ export function FloatingWidget() {
     toggleSystemAudio,
     latestSegment,
     transcriptionState,
+    transcriptionError,
   } = useOverlayBridge({ withAssistant: false });
 
   const dragHandlers = usePointerWindowDrag();
   const [elapsedLabel, setElapsedLabel] = useState(() => formatDuration(sessionStartedAtMs));
+  const isInitializing = !sessionActive && (sessionBusy || transcriptionState === "initializing");
+  const combinedError = actionError || transcriptionError;
 
   useEffect(() => {
     setElapsedLabel(formatDuration(sessionStartedAtMs));
@@ -64,7 +67,7 @@ export function FloatingWidget() {
         className="ow-bar"
         role="toolbar"
         aria-label="Nexora floating bar"
-        title={actionError || undefined}
+        title={combinedError || undefined}
       >
         {/* 6-dot drag grip */}
         <button
@@ -135,10 +138,16 @@ export function FloatingWidget() {
         {/* Session Start / Active Timer Stop Pill (Cluely-style primary action) */}
         <button
           type="button"
-          disabled={sessionBusy}
+          disabled={sessionBusy || transcriptionState === "initializing"}
           onClick={toggleSession}
           className={`ow-session-btn ${sessionActive ? "ow-session-btn--active" : ""}`}
-          title={sessionActive ? "Stop audio session" : "Start audio session"}
+          title={
+            sessionActive
+              ? "Stop session and transcription"
+              : isInitializing
+                ? "Initializing speech engine…"
+                : "Start live transcription session"
+          }
         >
           {sessionActive ? (
             <>
@@ -147,7 +156,7 @@ export function FloatingWidget() {
               <Square size={9} fill="currentColor" aria-hidden="true" />
             </>
           ) : (
-            <span>{sessionBusy ? "Starting…" : "Start"}</span>
+            <span>{isInitializing ? "Starting…" : "Start"}</span>
           )}
         </button>
 
@@ -185,7 +194,10 @@ export function FloatingWidget() {
         </button>
       </div>
 
-      {(transcriptionState === "finalizing" || latestSegment) && (
+      {(isInitializing ||
+        transcriptionState === "finalizing" ||
+        transcriptionState === "error" ||
+        latestSegment) && (
         <div
           className="ow-preview"
           role="status"
@@ -195,25 +207,47 @@ export function FloatingWidget() {
         >
           <span
             className={`ow-preview__source ${
-              transcriptionState === "finalizing"
+              isInitializing || transcriptionState === "finalizing" || transcriptionState === "error"
                 ? ""
                 : latestSegment?.source === "microphone"
                   ? "ow-preview__source--mic"
                   : "ow-preview__source--sys"
             }`}
           >
-            {transcriptionState === "finalizing"
-              ? "Finalizing"
-              : latestSegment && !latestSegment.is_final
-                ? "Live"
-                : latestSegment?.source === "microphone"
-                  ? "Mic"
-                  : "Sys"}
+            {isInitializing
+              ? "Starting"
+              : transcriptionState === "error"
+                ? "Error"
+                : transcriptionState === "finalizing"
+                  ? "Finalizing"
+                  : latestSegment && !latestSegment.is_final
+                    ? "Live"
+                    : latestSegment?.source === "microphone"
+                      ? "Mic"
+                      : "Sys"}
           </span>
           <span className="ow-preview__text">
-            {transcriptionState === "finalizing"
-              ? "Finishing pending speech…"
-              : latestSegment?.text}
+            {isInitializing ? (
+              "Initializing speech engine…"
+            ) : transcriptionState === "error" ? (
+              combinedError || "Transcription failed to start."
+            ) : transcriptionState === "finalizing" ? (
+              "Finishing pending speech…"
+            ) : latestSegment &&
+              !latestSegment.is_final &&
+              (latestSegment.confirmed_text || latestSegment.provisional_text) ? (
+              <>
+                {latestSegment.confirmed_text && <span>{latestSegment.confirmed_text}</span>}
+                {latestSegment.confirmed_text && latestSegment.provisional_text && " "}
+                {latestSegment.provisional_text && (
+                  <span style={{ opacity: 0.7, fontStyle: "italic" }}>
+                    {latestSegment.provisional_text}
+                  </span>
+                )}
+              </>
+            ) : (
+              latestSegment?.text
+            )}
           </span>
         </div>
       )}

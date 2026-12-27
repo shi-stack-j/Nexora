@@ -11,10 +11,12 @@ import { emit, listen } from "@tauri-apps/api/event";
 import {
   cancelLlmRequest,
   cancelModelDownload,
+  cancelStreamingModelDownload,
   clearConversationMessages,
   createConversation,
   deleteConversation,
   deleteProviderApiKey,
+  downloadStreamingModel,
   downloadWhisperModel,
   focusMainWindow,
   getAppStatus,
@@ -24,15 +26,18 @@ import {
   getOverlaySessionState,
   getPipelineDiagnostics,
   getProviderHealth,
+  getStreamingModelStatus,
   getTranscript,
   getTranscriptionMetrics,
   getWindowStatus,
   hideLivePanel,
   hideWidgetWindow,
   initModelManager,
+  initStreamingAsr,
   listAudioDevices,
   listModelCatalog,
   listProviderCredentialStatuses,
+  listStreamingModels,
   listWhisperModels,
   loadAppSettings,
   loadConversations,
@@ -50,6 +55,7 @@ import {
   saveJobDescriptionText,
   savePersonalBackground,
   saveResumeText,
+  setAsrEngine,
   setProfileEnabled,
   updateKnowledgeEntry,
   uploadJobDescription,
@@ -67,17 +73,20 @@ import {
   setSessionTimer,
   setTranscriptionLanguage,
   setTranscriptionPrompt,
+  startCompleteSession,
   startLlmStream,
   startMicrophone,
   startSystemAudio,
   startTranscription,
   startTranscriptionPipeline,
+  stopCompleteSession,
   stopMicrophone,
   stopSystemAudio,
   stopTranscription,
   stopTranscriptionPipeline,
   testLlmConnection,
   toggleLivePanel,
+  toggleSessionCapture,
   toggleWidgetWindow,
   updateGlobalShortcuts,
 } from "../services/tauri";
@@ -656,6 +665,13 @@ export function AppProvider({ children }) {
   const [selectedModel, setSelectedModel] = useState("base");
   const [modelCatalog, setModelCatalog] = useState([]);
   const [downloadStates, setDownloadStates] = useState({});
+  const [asrEngine, setAsrEngineState] = useState("whisper"); // "whisper" | "sherpa_onnx_streaming"
+  const [streamingModelId, setStreamingModelId] = useState("zipformer-en-2023-06-26");
+  const [streamingCatalog, setStreamingCatalog] = useState([]);
+  const [streamingStatus, setStreamingStatus] = useState(null);
+  const [streamingDownloadStates, setStreamingDownloadStates] = useState({});
+  const [streamingInitStage, setStreamingInitStage] = useState(null);
+  const streamingInitInFlightRef = useRef(false);
   const [transcriptionActive, setTranscriptionActive] = useState(false);
   const [transcriptionBusy, setTranscriptionBusy] = useState(false);
   const [transcriptionStatus, setTranscriptionStatus] = useState("idle"); // idle | initializing | ready | error
@@ -707,6 +723,200 @@ export function AppProvider({ children }) {
   useEffect(() => {
     refreshModelStatus(selectedModel);
   }, [selectedModel, refreshModelStatus]);
+
+  const refreshStreamingCatalog = useCallback(async () => {
+    try {
+      const catalog = await listStreamingModels();
+      if (Array.isArray(catalog)) setStreamingCatalog(catalog);
+      return catalog;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const refreshStreamingStatus = useCallback(
+    async (modelId = streamingModelId) => {
+      try {
+        const st = await getStreamingModelStatus(modelId);
+        if (st) {
+          setStreamingStatus(st);
+          if (st.active_engine === "sherpa_onnx_streaming" || st.active_engine === "whisper") {
+            setAsrEngineState(st.active_engine);
+          }
+        }
+        return st;
+      } catch {
+        return null;
+      }
+    },
+    [streamingModelId],
+  );
+
+  useEffect(() => {
+    refreshStreamingCatalog();
+  }, [refreshStreamingCatalog]);
+
+  useEffect(() => {
+    refreshStreamingStatus(streamingModelId);
+  }, [streamingModelId, refreshStreamingStatus]);
+
+  useEffect(() => {
+    let unlistenDl;
+    let unlistenInit;
+    let active = true;
+    const setup = async () => {
+      try {
+        const stop = await listen("streaming-download-progress", (event) => {
+          const p = event.payload;
+          if (!active || !p?.model_name) return;
+          setStreamingDownloadStates((prev) => ({ ...prev, [p.model_name]: p }));
+        });
+        const stopInit = await listen("streaming-init-status", (event) => {
+          const p = event.payload;
+          if (!active || !p?.stage) return;
+          setStreamingInitStage(p.stage);
+          if (p.stage === "failed" && p.error) {
+            setTranscriptionError(p.error);
+          }
+        });
+        if (active) {
+          unlistenDl = stop;
+          unlistenInit = stopInit;
+        } else {
+          stop();
+          stopInit();
+        }
+      } catch {
+        // Outside Tauri runtime
+      }
+    };
+    setup();
+    return () => {
+      active = false;
+      if (unlistenDl) unlistenDl();
+      if (unlistenInit) unlistenInit();
+    };
+  }, []);
+
+  const switchAsrEngine = useCallback(
+    async (nextEngine) => {
+      try {
+        const resolved = await setAsrEngine(nextEngine);
+        const finalEngine = resolved || nextEngine;
+        setAsrEngineState(finalEngine);
+        if (finalEngine === "sherpa_onnx_streaming") {
+          setActiveLanguageState("English");
+          setTranscriptionLanguage("en").catch(() => {});
+        }
+        await refreshStreamingStatus(streamingModelId);
+      } catch (err) {
+        const msg = err?.message || String(err);
+        addToast({ tone: "warning", title: "Cannot switch engine", message: msg });
+      }
+    },
+    [addToast, refreshStreamingStatus, streamingModelId],
+  );
+
+  const downloadStreaming = useCallback(
+    async (modelId = streamingModelId) => {
+      try {
+        setStreamingDownloadStates((prev) => ({
+          ...prev,
+          [modelId]: {
+            model_name: modelId,
+            downloaded_bytes: 0,
+            total_bytes: null,
+            percentage: null,
+            status: "downloading",
+            error: null,
+          },
+        }));
+        await downloadStreamingModel(modelId);
+        await refreshStreamingCatalog();
+        await refreshStreamingStatus(modelId);
+        addToast({
+          tone: "success",
+          title: "Streaming model downloaded",
+          message: `Ready to initialize "${modelId}".`,
+        });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        await refreshStreamingCatalog();
+        await refreshStreamingStatus(modelId);
+        if (!msg.toLowerCase().includes("cancelled")) {
+          addToast({ tone: "danger", title: "Streaming download failed", message: msg });
+        }
+      }
+    },
+    [addToast, refreshStreamingCatalog, refreshStreamingStatus, streamingModelId],
+  );
+
+  const cancelStreamingDownload = useCallback(async (modelId = streamingModelId) => {
+    try {
+      await cancelStreamingModelDownload(modelId);
+    } catch {
+      // Ignore cancel race
+    }
+  }, [streamingModelId]);
+
+  const initializeStreaming = useCallback(
+    async (modelId = streamingModelId) => {
+      if (streamingInitInFlightRef.current || initInFlightRef.current) {
+        return;
+      }
+      streamingInitInFlightRef.current = true;
+      setTranscriptionBusy(true);
+      setTranscriptionStatus("initializing");
+      setStreamingInitStage("requested");
+      setTranscriptionError(null);
+
+      let timeoutHandle;
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(
+            new Error(
+              "Streaming ASR initialization timed out after 50s. Check model files, runtime DLLs, and available RAM, then retry.",
+            ),
+          );
+        }, 50000);
+      });
+
+      try {
+        await Promise.race([initStreamingAsr(modelId), timeoutPromise]);
+        const status = await refreshStreamingStatus(modelId);
+        if (!status?.engine_ready) {
+          throw new Error(
+            "Streaming ASR engine did not report ready state after initialization.",
+          );
+        }
+        const isHindiModel = modelId === "indic-lekhan-hi";
+        setAsrEngineState("sherpa_onnx_streaming");
+        setStreamingModelId(modelId);
+        setActiveLanguageState(isHindiModel ? "Hindi" : "English");
+        await refreshModelStatus(selectedModel);
+        setStreamingInitStage("ready");
+        setTranscriptionStatus("ready");
+        addToast({
+          tone: "success",
+          title: isHindiModel ? "Streaming Hindi ASR ready" : "Streaming English ASR ready",
+          message: `Loaded "${modelId}" (Whisper unloaded to save RAM).`,
+        });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        setStreamingInitStage("failed");
+        setTranscriptionStatus("error");
+        setTranscriptionError(msg);
+        await refreshStreamingStatus(modelId).catch(() => {});
+        addToast({ tone: "danger", title: "Streaming init failed", message: msg });
+        throw err;
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+        streamingInitInFlightRef.current = false;
+        setTranscriptionBusy(false);
+      }
+    },
+    [addToast, refreshModelStatus, refreshStreamingStatus, selectedModel, streamingModelId],
+  );
 
   useEffect(() => {
     let unlistenProgress;
@@ -845,9 +1055,20 @@ export function AppProvider({ children }) {
 
         const unlistenStatus = await listen("transcription-status", (event) => {
           const st = event.payload?.state;
-          if (st === "running") {
+          const nextEngine = event.payload?.active_engine;
+          if (nextEngine === "sherpa_onnx_streaming" || nextEngine === "whisper") {
+            setAsrEngineState(nextEngine);
+          }
+          if (st === "initializing") {
+            setTranscriptionStatus("initializing");
+            setTranscriptionError(null);
+          } else if (st === "running") {
             setTranscriptionActive(true);
             setTranscriptionStatus("ready");
+            setTranscriptionError(null);
+          } else if (st === "error") {
+            setTranscriptionActive(false);
+            setTranscriptionStatus("error");
           } else if (st === "stopped") {
             setTranscriptionActive(false);
           }
@@ -1139,31 +1360,34 @@ export function AppProvider({ children }) {
   }, []);
 
   const toggleSession = useCallback(async () => {
-    if (sessionActive) {
-      const tasks = [];
-      if (captureStatus.mic_active) tasks.push(stopMicCapture());
-      if (captureStatus.system_audio_active) tasks.push(stopSystemAudioCapture());
-      await Promise.allSettled(tasks);
-    } else {
-      try {
-        await startMicCapture();
-      } catch {
-        // Error surfaced in captureStatus + toast
-      }
-      try {
-        await startSystemAudioCapture();
-      } catch {
-        // Error surfaced in captureStatus + toast
-      }
+    setTranscriptionBusy(true);
+    try {
+      const nextOverlay = await toggleSessionCapture();
+      if (nextOverlay) setOverlayState(nextOverlay);
+      await refreshCaptureStatus();
+      await Promise.allSettled([
+        refreshModelStatus(selectedModel),
+        refreshStreamingStatus(streamingModelId),
+      ]);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      setTranscriptionError(msg);
+      setTranscriptionStatus("error");
+      addToast({
+        tone: "danger",
+        title: "Session toggle failed",
+        message: msg,
+      });
+    } finally {
+      setTranscriptionBusy(false);
     }
   }, [
-    captureStatus.mic_active,
-    captureStatus.system_audio_active,
-    sessionActive,
-    startMicCapture,
-    startSystemAudioCapture,
-    stopMicCapture,
-    stopSystemAudioCapture,
+    addToast,
+    refreshCaptureStatus,
+    refreshModelStatus,
+    refreshStreamingStatus,
+    selectedModel,
+    streamingModelId,
   ]);
 
   const initializeWhisper = useCallback(
@@ -1204,17 +1428,34 @@ export function AppProvider({ children }) {
         setTranscriptionBusy(false);
       }
     },
-    [activeLanguage, addToast, refreshModelStatus, selectedModel],
+    [activeLanguage, addToast, asrEngine, refreshModelStatus, refreshStreamingStatus, selectedModel, streamingModelId],
   );
 
   const setActiveLanguage = useCallback(async (lang) => {
     setActiveLanguageState(lang);
+    const lower = lang.toLowerCase();
+    if (lower === "hinglish") {
+      setSelectedModel("hinglish-swift-q5_1");
+      if (!transcriptionActive && asrEngine !== "whisper") {
+        setAsrEngineState("whisper");
+        setAsrEngine("whisper").catch(() => {});
+      }
+      refreshModelStatus("hinglish-swift-q5_1").catch(() => {});
+    } else if (asrEngine === "sherpa_onnx_streaming") {
+      if (lower === "hindi" || lower === "hi") {
+        setStreamingModelId("indic-lekhan-hi");
+      } else if (lower === "english" || lower === "en") {
+        setStreamingModelId((prev) =>
+          prev === "indic-lekhan-hi" ? "zipformer-en-2023-06-26" : prev,
+        );
+      }
+    }
     try {
-      await setTranscriptionLanguage(lang.toLowerCase());
+      await setTranscriptionLanguage(lower);
     } catch {
       // Ignore outside Tauri runtime; value will be passed when pipeline starts
     }
-  }, []);
+  }, [asrEngine, refreshModelStatus, transcriptionActive]);
 
   const setInitialPrompt = useCallback(async (prompt) => {
     setInitialPromptState(prompt);
@@ -1234,21 +1475,51 @@ export function AppProvider({ children }) {
       setTranscriptionBusy(true);
       setTranscriptionError(null);
       try {
-        const current = await refreshModelStatus(modelName);
-        if (!current?.engine_ready) {
-          throw new Error(
-            current?.model_exists
-              ? "Whisper engine is not initialized yet. Click Initialize Whisper first."
-              : `Model Not Found: "${modelName}" must be downloaded and initialized first.`,
-          );
-        }
-        await startTranscriptionPipeline(modelName, activeLanguage.toLowerCase());
+        const lowerLang = activeLanguage.toLowerCase();
+        const isHindi = lowerLang === "hindi" || lowerLang === "hi";
+        const isHinglish = lowerLang === "hinglish";
+        const useStreaming = asrEngine === "sherpa_onnx_streaming" && !isHinglish;
+        const targetEngine = useStreaming ? "sherpa_onnx_streaming" : "whisper";
+        const targetModel = useStreaming
+          ? isHindi
+            ? "indic-lekhan-hi"
+            : streamingModelId === "indic-lekhan-hi"
+              ? "zipformer-en-2023-06-26"
+              : streamingModelId
+          : isHinglish
+            ? modelName === "base" || modelName === "small" || modelName === "medium"
+              ? "hinglish-swift-q5_1"
+              : modelName
+            : modelName;
+        const targetLang = useStreaming ? (isHindi ? "hi" : "en") : lowerLang;
+
+        await startCompleteSession({
+          engine: targetEngine,
+          model_id: targetModel,
+          language: targetLang,
+          start_audio: false,
+        });
         setTranscriptionActive(true);
         setTranscriptionStatus("ready");
+        if (!useStreaming && targetModel !== selectedModel) {
+          setSelectedModel(targetModel);
+        }
+        await Promise.allSettled([
+          refreshModelStatus(targetModel),
+          refreshStreamingStatus(useStreaming ? targetModel : streamingModelId),
+        ]);
         addToast({
           tone: "success",
-          title: "Transcription started",
-          message: `Listening with model "${modelName}" (${activeLanguage}).`,
+          title: useStreaming
+            ? isHindi
+              ? "Streaming Hindi transcription started"
+              : "Streaming transcription started"
+            : isHinglish
+              ? "Hinglish transcription started"
+              : "Transcription started",
+          message: useStreaming
+            ? `Listening live with "${targetModel}" (${isHindi ? "Hindi" : "English"}).`
+            : `Listening with model "${targetModel}" (${activeLanguage}).`,
         });
       } catch (err) {
         const msg = err?.message || String(err);
@@ -1266,7 +1537,7 @@ export function AppProvider({ children }) {
         setTranscriptionBusy(false);
       }
     },
-    [activeLanguage, addToast, refreshModelStatus, selectedModel],
+    [activeLanguage, addToast, asrEngine, refreshModelStatus, refreshStreamingStatus, selectedModel, streamingModelId],
   );
 
   const stopTranscriptionSession = useCallback(async () => {
@@ -1276,12 +1547,14 @@ export function AppProvider({ children }) {
     stopInFlightRef.current = true;
     setTranscriptionBusy(true);
     try {
-      await stopTranscriptionPipeline();
-      await stopTranscription();
+      await stopCompleteSession(false);
       setTranscriptionActive(false);
       setTranscriptionStatus("idle");
       setTranscriptionError(null);
-      await refreshModelStatus(selectedModel);
+      await Promise.allSettled([
+        refreshModelStatus(selectedModel),
+        refreshStreamingStatus(streamingModelId),
+      ]);
       addToast({ tone: "info", title: "Transcription stopped" });
     } catch (err) {
       const msg = err?.message || String(err);
@@ -1293,7 +1566,7 @@ export function AppProvider({ children }) {
       stopInFlightRef.current = false;
       setTranscriptionBusy(false);
     }
-  }, [addToast, refreshModelStatus, selectedModel]);
+  }, [addToast, refreshModelStatus, refreshStreamingStatus, selectedModel, streamingModelId]);
 
   const refreshProviderHealth = useCallback(async (providerId = null) => {
     try {
@@ -2092,15 +2365,33 @@ export function AppProvider({ children }) {
             open_transcription: s.shortcut_open_transcription || "Ctrl+Shift+T",
           },
         });
-        if (s.language) {
-          setActiveLanguageState(s.language);
-          setTranscriptionLanguage(s.language.toLowerCase()).catch(() => {});
+        if (s.asr_engine === "sherpa_onnx_streaming") {
+          setAsrEngineState("sherpa_onnx_streaming");
+          if (s.streaming_model === "indic-lekhan-hi") {
+            setStreamingModelId("indic-lekhan-hi");
+            setActiveLanguageState("Hindi");
+            setTranscriptionLanguage("hi").catch(() => {});
+          } else {
+            setActiveLanguageState("English");
+            setTranscriptionLanguage("en").catch(() => {});
+          }
+        } else {
+          if (s.asr_engine === "whisper") {
+            setAsrEngineState("whisper");
+          }
+          if (s.language) {
+            setActiveLanguageState(s.language);
+            setTranscriptionLanguage(s.language.toLowerCase()).catch(() => {});
+          }
         }
         if (typeof s.initial_prompt === "string") {
           setInitialPromptState(s.initial_prompt);
           if (s.initial_prompt) {
             setTranscriptionPrompt(s.initial_prompt).catch(() => {});
           }
+        }
+        if (s.streaming_model) {
+          setStreamingModelId(s.streaming_model);
         }
         if (s.whisper_model) {
           setSelectedModel(s.whisper_model);
@@ -2213,6 +2504,8 @@ export function AppProvider({ children }) {
         live_transparency: normalizeLiveTransparency(generalSettings.liveTransparency),
         language: activeLanguage,
         initial_prompt: initialPrompt,
+        asr_engine: asrEngine,
+        streaming_model: streamingModelId,
         whisper_model: selectedModel,
         selected_mic: selectedMic?.name || null,
         selected_system_device: selectedSystemDevice?.name || null,
@@ -2232,6 +2525,7 @@ export function AppProvider({ children }) {
     };
   }, [
     activeLanguage,
+    asrEngine,
     aiSettings.customEndpoint,
     aiSettings.customModel,
     aiSettings.freellmapiEndpoint,
@@ -2270,6 +2564,7 @@ export function AppProvider({ children }) {
     selectedMic,
     selectedModel,
     selectedSystemDevice,
+    streamingModelId,
     windowSettings.alwaysOnTop,
     windowSettings.closeToTray,
     windowSettings.excludeFromCapture,
@@ -2383,6 +2678,17 @@ export function AppProvider({ children }) {
     downloadStates,
     downloadModel,
     cancelDownload,
+    asrEngine,
+    switchAsrEngine,
+    streamingModelId,
+    setStreamingModelId,
+    streamingCatalog,
+    streamingStatus,
+    streamingDownloadStates,
+    streamingInitStage,
+    downloadStreaming,
+    cancelStreamingDownload,
+    initializeStreaming,
     initializeWhisper,
     startTranscriptionSession,
     stopTranscriptionSession,

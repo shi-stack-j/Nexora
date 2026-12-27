@@ -102,7 +102,8 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
   // Real-time transcript & LLM state (shared live across main, live, and widget)
   const [transcripts, setTranscripts] = useState([]);
   const [transcriptionError, setTranscriptionError] = useState(null);
-  const [transcriptionState, setTranscriptionState] = useState("stopped"); // running | finalizing | stopped
+  const [transcriptionState, setTranscriptionState] = useState("stopped"); // initializing | running | finalizing | stopped | error
+  const [transcriptionInitStage, setTranscriptionInitStage] = useState(null);
   const [providerConfig, setProviderConfig] = useState({
     provider: "freellmapi",
     base_url: "http://localhost:3001/v1",
@@ -236,15 +237,42 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
 
         const stopStatus = await listen("transcription-status", (event) => {
           const st = event.payload?.state;
-          if (active && (st === "running" || st === "finalizing" || st === "stopped")) {
+          if (
+            active &&
+            (st === "initializing" ||
+              st === "running" ||
+              st === "finalizing" ||
+              st === "stopped" ||
+              st === "error")
+          ) {
             setTranscriptionState(st);
+            if (st === "initializing" || st === "running") {
+              setTranscriptionError(null);
+            }
           }
         });
         if (active) unlisteners.push(stopStatus);
         else stopStatus();
 
+        const stopInitStatus = await listen("streaming-init-status", (event) => {
+          const p = event.payload;
+          if (!active || !p?.stage) return;
+          setTranscriptionInitStage(p.stage);
+          if (p.stage === "failed" && p.error) {
+            setTranscriptionState("error");
+            setTranscriptionError(p.error);
+          } else if (p.stage !== "ready") {
+            setTranscriptionState("initializing");
+          }
+        });
+        if (active) unlisteners.push(stopInitStatus);
+        else stopInitStatus();
+
         const stopFinal = await listen("transcription-finalized", () => {
-          if (active) setTranscriptionState("stopped");
+          if (active) {
+            setTranscriptionState("stopped");
+            setTranscriptionInitStage(null);
+          }
         });
         if (active) unlisteners.push(stopFinal);
         else stopFinal();
@@ -545,13 +573,16 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
   const toggleSession = useCallback(async () => {
     setSessionBusy(true);
     setActionError(null);
+    setTranscriptionError(null);
     try {
       const nextOverlay = await toggleSessionCapture();
       if (nextOverlay) setOverlayState(nextOverlay);
       const st = await getAudioCaptureStatus();
       if (st) setCaptureStatus(st);
     } catch (err) {
-      setActionError(err?.message || String(err));
+      const msg = err?.message || String(err);
+      setActionError(msg);
+      setTranscriptionError(msg);
     } finally {
       setSessionBusy(false);
     }
@@ -795,6 +826,7 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     transcripts,
     latestSegment: transcripts.length > 0 ? transcripts[transcripts.length - 1] : null,
     transcriptionState,
+    transcriptionInitStage,
     transcriptionError,
     messages,
     streaming,

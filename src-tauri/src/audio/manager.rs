@@ -137,10 +137,9 @@ impl AudioManager {
     pub fn get_status() -> CaptureStatus {
         match get_audio_manager().lock() {
             Ok(manager) => {
-                let error = manager
-                    .mic
-                    .last_error()
-                    .or_else(|| manager.system_audio.last_error());
+                let mic_error = manager.mic.last_error();
+                let system_error = manager.system_audio.last_error();
+                let error = mic_error.clone().or_else(|| system_error.clone());
                 CaptureStatus {
                     mic_active: manager.mic.is_active(),
                     system_audio_active: manager.system_audio.is_active(),
@@ -149,17 +148,24 @@ impl AudioManager {
                     sample_rate: manager.mic.sample_rate,
                     channels: manager.mic.channels,
                     error,
+                    mic_error,
+                    system_error,
                 }
             }
-            Err(e) => CaptureStatus {
-                mic_active: false,
-                system_audio_active: false,
-                selected_mic: None,
-                selected_system_device: None,
-                sample_rate: 16000,
-                channels: 1,
-                error: Some(format!("Audio manager lock poisoned: {}", e)),
-            },
+            Err(e) => {
+                let msg = Some(format!("Audio manager lock poisoned: {}", e));
+                CaptureStatus {
+                    mic_active: false,
+                    system_audio_active: false,
+                    selected_mic: None,
+                    selected_system_device: None,
+                    sample_rate: 16000,
+                    channels: 1,
+                    error: msg.clone(),
+                    mic_error: msg.clone(),
+                    system_error: msg,
+                }
+            }
         }
     }
 
