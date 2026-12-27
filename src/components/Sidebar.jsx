@@ -288,7 +288,7 @@ export function Sidebar() {
           </div>
           <div className="sidebar__meta">
             <span>Saved locally</span>
-            <span className="mono">v{appStatus?.version || "0.1.1"}</span>
+            <span className="mono">v{appStatus?.version || "0.1.2"}</span>
           </div>
         </div>
       </aside>
