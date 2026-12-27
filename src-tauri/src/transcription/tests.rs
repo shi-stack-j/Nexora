@@ -576,7 +576,9 @@ mod tests {
         let dup = state.try_mark_pipeline_running().unwrap_err();
         assert!(dup.contains("already running"));
 
-        state.stop_pipeline_workers();
+        state
+            .stop_pipeline_workers()
+            .expect("stop_pipeline_workers should succeed");
         assert!(!state.transcription_running.load(Ordering::SeqCst));
         assert!(state.try_mark_pipeline_running().is_ok());
     }
