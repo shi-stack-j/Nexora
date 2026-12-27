@@ -53,6 +53,18 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      - name: Ensure sherpa-onnx prebuilt libs exist after cache restore
+        shell: pwsh
+        run: |
+          $sharedLib = Get-ChildItem -Path "src-tauri/target/sherpa-onnx-prebuilt" -Filter "sherpa-onnx-c-api.lib" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*shared*" } |
+            Select-Object -First 1
+          if (-not $sharedLib) {
+            Write-Host "sherpa-onnx prebuilt shared libs missing; cleaning cached sherpa-onnx-sys outputs so build.rs re-downloads them."
+            cargo clean -p sherpa-onnx-sys --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+            cargo clean -p sherpa-onnx-sys --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --release
+          }
+
       - name: Install frontend dependencies
         run: npm ci
 
