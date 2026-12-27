@@ -17,7 +17,7 @@ Nexora uses only free, open-source infrastructure — **no paid hosting, paid CI
 | Optional cloud AI providers | User-supplied API keys (OpenAI, Gemini, Anthropic, etc.) | Paid/free per vendor | **Not free by default** — billed directly under each user's own vendor account and quota |
 | Code signing *(optional, future)* | None initially (unsigned beta) | $0 initially | Windows SmartScreen may warn on unsigned installers; zero-cost OSS signing programs (e.g., SignPath Foundation) may be evaluated later |
 
-> **Current Status:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** and **v0.1.1 Beta** are published as prereleases (unsigned installers manually tested on Windows 11 for `v0.1.0` with user data preserved; clean Windows VM testing remains pending). **v0.1.2 Beta** is prepared for release via `.github/workflows/release-windows.yml`.
+> **Current Status:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** and **v0.1.1 Beta** are published as prereleases (unsigned installers manually tested on Windows 11 for `v0.1.0` with user data preserved; clean Windows VM testing remains pending). **v0.1.2** remained an unpublished draft; **v0.1.3 Beta** is prepared for release via `.github/workflows/release-windows.yml`.
 
 ## Compatibility & Identity Guarantees
 

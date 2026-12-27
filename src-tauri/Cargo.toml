@@ -1,6 +1,6 @@
 [package]
 name = "ai-desktop-copilot"
-version = "0.1.2"
+version = "0.1.3"
 description = "Nexora — Your AI. Your Workspace. Your Control."
 authors = ["Nexora"]
 edition = "2024"

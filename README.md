@@ -18,12 +18,12 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Beta (v0.1.2) &bull;
+  <strong>Status:</strong> Beta (v0.1.3) &bull;
   <strong>Platform:</strong> Windows 10/11 (x64) &bull;
   <strong>License:</strong> <a href="LICENSE">MIT</a>
 </p>
 
-> **Beta Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** and **v0.1.1 Beta** are published as prereleases on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases) (unsigned installers; Windows 11 manual NSIS/MSI install & uninstall tested on `v0.1.0`, clean Windows VM testing still pending). **v0.1.2 Beta** adds low-latency English streaming ASR (Sherpa-ONNX Zipformer), Hindi streaming ASR (Sherpa-ONNX Indic-Lekhan), Roman Hinglish transcription (Oriserve Whisper Hindi2Hinglish Swift Q5_1), session-scoped Stop → Start restart reliability, and microphone/system-audio capture improvements.
+> **Beta Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** and **v0.1.1 Beta** are published as prereleases on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases) (unsigned installers; Windows 11 manual NSIS/MSI install & uninstall tested on `v0.1.0`, clean Windows VM testing still pending). **v0.1.3 Beta** packages the unpublished `v0.1.2` streaming transcription upgrades (English Zipformer, Hindi Indic-Lekhan, Roman Hinglish Oriserve Whisper Swift Q5_1, Stop → Start restart reliability, and audio capture improvements) together with the Windows CI Sherpa-ONNX cache-recovery fix.
 
 ---
 
@@ -215,7 +215,7 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 | Shared Markdown & math renderer | Implemented & unit-tested | 40/40 frontend tests pass |
 | NSIS (`.exe`) & WiX (`.msi`) bundling config | Structurally configured | `src-tauri/tauri.conf.json`, `scripts/verify-windows-release.ps1` |
 | GitHub Actions CI & draft release workflows | CI & release workflow verified | `ci-windows.yml` and `release-windows.yml` both passed for `v0.1.0` |
-| Unsigned `.exe` & `.msi` installers | Published beta (`v0.1.0`, `v0.1.1`); `v0.1.2` prepared | NSIS EXE install & launch and MSI install, app testing & uninstall manually tested on Windows 11 (`v0.1.0`, user data preserved); clean-VM test pending |
+| Unsigned `.exe` & `.msi` installers | Published beta (`v0.1.0`, `v0.1.1`); `v0.1.2` draft; `v0.1.3` prepared | NSIS EXE install & launch and MSI install, app testing & uninstall manually tested on Windows 11 (`v0.1.0`, user data preserved); clean-VM test pending |
 | Automatic in-app updates | Not implemented | Manual downloads from GitHub Releases planned |
 | macOS / Linux support | Not implemented | Windows 10/11 x64 only |
 
@@ -223,7 +223,7 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 
 ## Windows Installation Instructions
 
-> **Download Status:** Unsigned beta installers for `v0.1.0` and `v0.1.1` are published on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases), and `v0.1.2` builds via `.github/workflows/release-windows.yml`. Clean Windows VM testing remains pending. The full end-user flow is documented in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
+> **Download Status:** Unsigned beta installers for `v0.1.0` and `v0.1.1` are published on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases), and `v0.1.3` builds via `.github/workflows/release-windows.yml`. Clean Windows VM testing remains pending. The full end-user flow is documented in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
 
 1. Download `Nexora_x64-setup.exe` (recommended per-user installer) or `Nexora_<version>_x64_en-US.msi` from the official GitHub Releases page, along with `SHA256SUMS.txt`.
 2. Verify the SHA-256 hash in PowerShell (`Get-FileHash .\Nexora_x64-setup.exe -Algorithm SHA256`).
@@ -374,6 +374,13 @@ Contributions, bug reports, and documentation improvements are welcome! See [CON
 - Pin authoritative SHA-256 digests for Whisper models in `model_manager.rs` and tighten Tauri CSP (`app.security.csp`).
 - Automated transitive Cargo license audit (`cargo-deny` / `cargo-about`) and optional free OSS code signing evaluation.
 - Improved Hindi / Roman Hinglish transcription accuracy and optional vision/tool-calling support.
+
+---
+
+## What's New in v0.1.3
+
+- **CI/build reliability (since `v0.1.2` tag):** Fixed Windows CI/release warm-cache `LNK1181` failures caused by `Swatinem/rust-cache@v2` leaving empty `sherpa-onnx-prebuilt` directories, added explicit pre-link verification of the 4 required Sherpa-ONNX/ONNX Runtime native files, and handled `stop_pipeline_workers()` `Result` explicitly in `tests.rs`.
+- **Includes all `v0.1.2` upgrades (first public prerelease since `v0.1.1`):** No runtime code changes between `v0.1.2` and `v0.1.3`.
 
 ---
 
