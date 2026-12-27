@@ -1,6 +1,6 @@
-# Contributing to Nexora
+# Contributing to VeilCopilot
 
-Thank you for your interest in contributing to **Nexora** — an open-source, zero-budget Windows desktop AI workspace!
+Thank you for your interest in contributing to **VeilCopilot** — an open-source, zero-budget Windows desktop AI workspace!
 
 ## Ground Rules
 
@@ -49,7 +49,7 @@ Note: Automated provider tests run against local mocked HTTP servers and do not 
 ## Reporting Bugs & Requesting Features
 
 - Open an issue on GitHub with a clear title and reproduction steps.
-- For bugs, include your Windows version/build, Nexora version, reproduction steps, and **sanitized** error messages (never paste API keys or personal documents).
+- For bugs, include your Windows version/build, VeilCopilot version, reproduction steps, and **sanitized** error messages (never paste API keys or personal documents).
 - For security vulnerabilities, **do not** open a public issue — follow [SECURITY.md](SECURITY.md).
 
 ## Pull Request Process
@@ -60,4 +60,4 @@ Note: Automated provider tests run against local mocked HTTP servers and do not 
 
 ## Licensing
 
-By contributing to Nexora, you agree that your contributions will be licensed under the project's [MIT License](LICENSE).
+By contributing to VeilCopilot, you agree that your contributions will be licensed under the project's [MIT License](LICENSE).

@@ -80,7 +80,7 @@ export function TopHeader() {
           onClick={() => setMobileMenuOpen(true)}
         />
         <div className="topbar__title-group">
-          <h1 className="topbar__title">{PAGE_TITLES[activeNav] || "Nexora"}</h1>
+          <h1 className="topbar__title">{PAGE_TITLES[activeNav] || "VeilCopilot"}</h1>
           {activeNav === "assistant" && (
             <Badge variant={providerStatus.badgeVariant} className="topbar__hide-sm">
               {providerStatus.headerLabel}

@@ -763,7 +763,7 @@ export function TranscriptionWorkspace() {
                   icon={Download}
                   onClick={() =>
                     downloadTextFile(
-                      "nexora-transcript.txt",
+                      "veilcopilot-transcript.txt",
                       formatTranscriptExport([...transcripts.mic, ...transcripts.system]),
                     )
                   }

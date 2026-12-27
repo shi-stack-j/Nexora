@@ -10,7 +10,7 @@ pub struct AppStatus {
 #[tauri::command]
 pub fn get_app_status() -> AppStatus {
     AppStatus {
-        application: "Nexora".to_string(),
+        application: "VeilCopilot".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         status: "ready".to_string(),
     }

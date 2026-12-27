@@ -134,7 +134,7 @@ pub fn setup_system_tray(app: &AppHandle) -> Result<(), String> {
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("Nexora")
+        .tooltip("VeilCopilot")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_and_focus_main_window(app),

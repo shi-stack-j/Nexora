@@ -878,7 +878,7 @@ export function LiveAssistancePanel() {
                       <div className="ol-card__head">
                         <span className="ol-card__label">
                           <Sparkles size={11} />
-                          <span>{msg.streaming ? "Generating…" : "Nexora Suggestion"}</span>
+                          <span>{msg.streaming ? "Generating…" : "VeilCopilot Suggestion"}</span>
                         </span>
                         {msg.text && !msg.streaming && (
                           <button

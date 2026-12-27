@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="public/brand/nexora-logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="public/brand/nexora-logo-light.svg" />
-    <img alt="Nexora" src="public/brand/nexora-logo-dark.svg" width="280" />
+    <source media="(prefers-color-scheme: dark)" srcset="public/brand/veilcopilot-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="public/brand/veilcopilot-logo-light.svg" />
+    <img alt="VeilCopilot" src="public/brand/veilcopilot-logo-dark.svg" width="280" />
   </picture>
 </p>
 
@@ -58,7 +58,7 @@
 
 ## Product Overview
 
-**Nexora** is a Windows-first desktop AI assistant designed for people who want real-time transcription, multi-provider AI chat, personal context, and screen-sharing privacy in one lightweight native app — without mandatory cloud hosting, subscriptions, or developer tools at runtime.
+**VeilCopilot** is a Windows-first desktop AI assistant designed for people who want real-time transcription, multi-provider AI chat, personal context, and screen-sharing privacy in one lightweight native app — without mandatory cloud hosting, subscriptions, or developer tools at runtime.
 
 - **Bring your own AI:** Use a local **Ollama** model for zero-cost offline inference, connect a local OpenAI-compatible gateway such as **FreeLLMAPI**, or plug in API keys for 12 cloud AI providers (billed directly by your chosen provider, if applicable).
 - **Local speech-to-text:** Transcription runs locally on your machine using `whisper.cpp` via `whisper-rs`. No audio is uploaded to a cloud transcription service.
@@ -107,19 +107,19 @@ See [PROVIDERS.md](PROVIDERS.md) for endpoint details, model discovery routes, c
 
 ## Ollama & Local AI Support
 
-Nexora connects directly to a local [Ollama](https://ollama.com) instance (default `http://127.0.0.1:11434`, customizable in **AI Providers**):
+VeilCopilot connects directly to a local [Ollama](https://ollama.com) instance (default `http://127.0.0.1:11434`, customizable in **AI Providers**):
 
 - No API key required.
 - Discovers locally installed models via `GET /api/tags`.
 - Supports streaming and non-streaming completions.
 - Reports actionable errors if Ollama is not installed or not running.
-- Ollama is **optional** and **not bundled** with Nexora.
+- Ollama is **optional** and **not bundled** with VeilCopilot.
 
 ---
 
 ## Local Whisper Transcription
 
-Nexora uses local `whisper.cpp` inference through `whisper-rs` (`0.16.0`):
+VeilCopilot uses local `whisper.cpp` inference through `whisper-rs` (`0.16.0`):
 
 - **Supported models** (downloaded on demand from Hugging Face `ggerganov/whisper.cpp`, never bundled into installers):
   - `base` (`ggml-base.bin`, ~142 MB) — default
@@ -165,15 +165,15 @@ Nexora uses local `whisper.cpp` inference through `whisper-rs` (`0.16.0`):
 
 ## Screen-Sharing Exclusion & Limitations
 
-When **Screen-Sharing Privacy** is enabled, Nexora applies two native Windows APIs:
+When **Screen-Sharing Privacy** is enabled, VeilCopilot applies two native Windows APIs:
 
 1. **Window capture exclusion:** `SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE` (`0x00000011`), requiring Windows 10 2004 (build 19041) or newer.
 2. **Taskbar hiding:** `ITaskbarList::DeleteTab` (via Tauri `set_skip_taskbar`) hides Main Dashboard and Live Assistance taskbar buttons while privacy is active, and restores them on exit.
 
 ### Honest Limitations
 
-- **Not universal invisibility:** `WDA_EXCLUDEFROMCAPTURE` only hides Nexora from supported Windows capture APIs (such as modern Graphics Capture and standard Desktop Duplication callers). It **cannot** guarantee exclusion from every screen recorder, capture card, external camera, remote desktop driver, older OS build, or third-party app using non-standard capture paths.
-- Users should verify how Nexora appears in their specific meeting or recording tool before relying on it in sensitive sessions.
+- **Not universal invisibility:** `WDA_EXCLUDEFROMCAPTURE` only hides VeilCopilot from supported Windows capture APIs (such as modern Graphics Capture and standard Desktop Duplication callers). It **cannot** guarantee exclusion from every screen recorder, capture card, external camera, remote desktop driver, older OS build, or third-party app using non-standard capture paths.
+- Users should verify how VeilCopilot appears in their specific meeting or recording tool before relying on it in sensitive sessions.
 
 ---
 
@@ -194,7 +194,7 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 - **API keys:** Stored exclusively in **Windows Credential Manager** (DPAPI-encrypted per provider via `CredWriteW` / `CredReadW` / `CredDeleteW` under `com.aidesktop.copilot/provider/<id>`). Never written to `localStorage`, `sessionStorage`, JSON files, or logs, and masked in the UI.
 - **Error & log sanitization:** Provider errors are sanitized (`sanitize_error_text`) so API keys and authorization headers never leak into UI error messages or diagnostic logs.
 - **Local storage:** Non-secret settings (`settings.json`), conversations, profile data, and downloaded Whisper models live locally under `%LOCALAPPDATA%\com.aidesktop.copilot\`.
-- **No telemetry / no mandatory cloud:** Nexora sends no analytics or telemetry. Outbound network calls happen only when you download a Whisper model, query a cloud AI provider you configured, or install WebView2 during setup.
+- **No telemetry / no mandatory cloud:** VeilCopilot sends no analytics or telemetry. Outbound network calls happen only when you download a Whisper model, query a cloud AI provider you configured, or install WebView2 during setup.
 - **Markdown rendering safety:** Rendered AI HTML/links sanitize URLs and treat raw HTML as inert text (`src/utils/markdownParser.js`).
 - **Tauri CSP note:** `app.security.csp` in `src-tauri/tauri.conf.json` is currently `null` (hardening planned; tracked in [Roadmap](#roadmap)).
 - Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
@@ -231,7 +231,7 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 4. Launch **Nexora** from the Start Menu.
 5. Configure an AI provider (or connect local **Ollama**).
 6. Download a Whisper model (`base` recommended first) when you want local transcription.
-7. Start using Nexora.
+7. Start using VeilCopilot.
 
 Because zero-budget releases will initially be **unsigned**, Windows SmartScreen may show an unrecognized-app warning on first launch. Verify checksums and only download from the official repository. **Do not disable Windows Defender or SmartScreen.**
 
@@ -239,7 +239,7 @@ Because zero-budget releases will initially be **unsigned**, Windows SmartScreen
 
 ## First-Run Setup
 
-1. Launch **Nexora**.
+1. Launch **VeilCopilot** (Start Menu entry currently remains **Nexora** while `productName` is transitional).
 2. Open **AI Providers**, select a provider, and either:
    - Use **Ollama** (`http://127.0.0.1:11434`, no key required), or
    - Enter an API key (saved encrypted in Windows Credential Manager) and click **Save Key**, then **Test & Discover Models** (or **Verify Connection** for Perplexity).
@@ -362,7 +362,7 @@ Contributions, bug reports, and documentation improvements are welcome! See [CON
 
 ## License & Third-Party Notices
 
-- **Nexora** is licensed under the [MIT License](LICENSE).
+- **VeilCopilot** is licensed under the [MIT License](LICENSE).
 - See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for direct npm/Cargo license audit results, `MPL-2.0` tooling notes, and third-party asset/model terms.
 
 ---

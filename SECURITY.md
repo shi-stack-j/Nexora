@@ -1,10 +1,10 @@
 # Security Policy
 
-Thank you for helping keep **Nexora** and its users safe.
+Thank you for helping keep **VeilCopilot** and its users safe.
 
 ## Supported Versions
 
-Nexora is currently in pre-release development (`0.1.0`). Security fixes target the latest state on the default branch and future tagged releases.
+VeilCopilot is currently in pre-release development (`0.1.0`). Security fixes target the latest state on the default branch and future tagged releases.
 
 | Version | Supported |
 | --- | --- |
@@ -21,7 +21,7 @@ Once this repository is published on GitHub, use **GitHub Private Vulnerability 
 Please include:
 - A clear description of the vulnerability and potential impact.
 - Step-by-step reproduction instructions (or proof of concept).
-- Affected component/file paths and Windows/Nexora version.
+- Affected component/file paths and Windows/VeilCopilot version.
 - Any suggested fix or mitigation.
 
 **Never include real API keys, tokens, passwords, private certificates, or personal resume/transcript data in a report.**

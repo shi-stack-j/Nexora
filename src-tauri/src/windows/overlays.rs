@@ -130,7 +130,7 @@ pub fn show_or_create_widget(app: &AppHandle, win_state: &WindowsState) -> Resul
         WIDGET_WINDOW_LABEL,
         WebviewUrl::App("index.html?window=widget".into()),
     )
-    .title("Nexora Widget")
+    .title("VeilCopilot Widget")
     .inner_size(WIDGET_WIDTH, WIDGET_HEIGHT)
     .min_inner_size(420.0, 62.0)
     .resizable(false)
@@ -173,7 +173,7 @@ pub fn show_or_create_live_panel(app: &AppHandle, win_state: &WindowsState) -> R
         LIVE_WINDOW_LABEL,
         WebviewUrl::App("index.html?window=live".into()),
     )
-    .title("Live Assistance — Nexora")
+    .title("Live Assistance — VeilCopilot")
     .inner_size(LIVE_WIDTH, LIVE_HEIGHT)
     .min_inner_size(420.0, 480.0)
     .resizable(true)

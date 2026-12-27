@@ -175,7 +175,7 @@ export function ProvidersPage() {
             </>
           ) : (
             <>
-              {credStatus.message || "Secure credential storage is unavailable."} Nexora will{" "}
+              {credStatus.message || "Secure credential storage is unavailable."} VeilCopilot will{" "}
               <strong>not</strong> fall back to plaintext storage. Local Ollama still works without credentials.
             </>
           )}

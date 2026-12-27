@@ -1,16 +1,16 @@
-# Nexora — Release Engineering & Zero-Budget Windows Distribution Guide
+# VeilCopilot — Release Engineering & Zero-Budget Windows Distribution Guide
 
-This document covers the **zero-budget** release architecture and maintainer workflow for building, verifying, and distributing **Nexora** for Windows 10/11 (x64).
+This document covers the **zero-budget** release architecture and maintainer workflow for building, verifying, and distributing **VeilCopilot** for Windows 10/11 (x64).
 
 ## Zero-Budget Distribution Architecture
 
-Nexora uses only free, open-source infrastructure — **no paid hosting, paid CI/CD, paid databases, paid signing certificates, or mandatory cloud services**:
+VeilCopilot uses only free, open-source infrastructure — **no paid hosting, paid CI/CD, paid databases, paid signing certificates, or mandatory cloud services**:
 
 | Component | Service / Tool | Cost | Free Limits & Caveats |
 | --- | --- | --- | --- |
 | Source code & issue tracker | Public GitHub repository | Free | Standard GitHub public repo terms |
 | Windows CI & installer builds | GitHub Actions (`windows-latest`) | Free for public repositories | Subject to GitHub Actions concurrency, job timeout (CI: 45 min, Release: 50 min), and storage/retention limits (CI artifacts: 14 days, Release artifacts: 30 days) |
-| Installer & checksum distribution | GitHub Releases (`softprops/action-gh-release`) | Free | Subject to GitHub Release asset size limits (2 GB per file; Nexora installers stay compact because Whisper/Ollama models are not bundled) |
+| Installer & checksum distribution | GitHub Releases (`softprops/action-gh-release`) | Free | Subject to GitHub Release asset size limits (2 GB per file; VeilCopilot installers stay compact because Whisper/Ollama models are not bundled) |
 | Optional product website | GitHub Pages *(future, optional)* | Free for public repositories | Static HTML/docs only; subject to GitHub Pages bandwidth/size guidelines |
 | Local speech-to-text models | Runtime download from Hugging Face (`ggerganov/whisper.cpp`) | Free | Requires user internet on first download; subject to upstream Hugging Face availability |
 | Optional local AI | User-installed Ollama (`http://127.0.0.1:11434`) | Free | Uses the user's own CPU/GPU/RAM; not bundled |

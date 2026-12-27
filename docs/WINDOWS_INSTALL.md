@@ -1,6 +1,6 @@
-# Installing Nexora on Windows
+# Installing VeilCopilot on Windows
 
-**Nexora** — *Your AI. Your Workspace. Your Control.*
+**VeilCopilot** — *Your AI. Your Workspace. Your Control.*
 
 > **Beta Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora), with unsigned beta installers published on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases) (`v0.1.0` manually tested for NSIS install/launch and MSI install/app/uninstall on Windows 11 with user data preserved; clean Windows VM testing remains pending). Download only from the official GitHub Releases page and verify `SHA256SUMS.txt`.
 
@@ -8,7 +8,7 @@
 
 - **Operating System:** Windows 10 (build 19041 / 2004+ recommended for screen-sharing exclusion) or Windows 11, **64-bit (x64)** only
 - **No developer tools required:** Normal users do **not** need Node.js, Rust, npm, CMake, LLVM, or Visual Studio
-- **WebView2 Runtime:** Microsoft Edge WebView2 Runtime is required by Tauri 2. Nexora is configured with Tauri's silent `downloadBootstrapper`, which keeps the installer compact and automatically installs WebView2 on Windows machines that do not already have it
+- **WebView2 Runtime:** Microsoft Edge WebView2 Runtime is required by Tauri 2. VeilCopilot is configured with Tauri's silent `downloadBootstrapper`, which keeps the installer compact and automatically installs WebView2 on Windows machines that do not already have it
 - **Internet requirements (first-time setup):**
   - Required during installation only if Microsoft Edge WebView2 Runtime is missing
   - Required when downloading optional local Whisper transcription models from Hugging Face
@@ -37,17 +37,17 @@
    ```text
    %LOCALAPPDATA%\com.aidesktop.copilot\models
    ```
-7. **Start using Nexora:** Use **Assistant**, **Transcription**, **Live Assistance**, **Floating Widget**, and **Profile** as needed.
+7. **Start using VeilCopilot:** Use **Assistant**, **Transcription**, **Live Assistance**, **Floating Widget**, and **Profile** as needed.
 
 ## Unsigned Installer & Windows SmartScreen Note
 
-Nexora is distributed on a **zero-budget** model without a paid Authenticode code-signing certificate initially. As a result, early releases will be marked **Unsigned beta build**, and Windows SmartScreen may show an unrecognized-app notice on first run.
+VeilCopilot is distributed on a **zero-budget** model without a paid Authenticode code-signing certificate initially. As a result, early releases will be marked **Unsigned beta build**, and Windows SmartScreen may show an unrecognized-app notice on first run.
 
 - Verify `SHA256SUMS.txt` against your downloaded file.
-- Only download installers from the official Nexora GitHub Releases page.
+- Only download installers from the official VeilCopilot GitHub Releases page.
 - **Do not disable Windows Defender or Windows SmartScreen.**
 
 ## Updating & Uninstalling
 
-- **Updating:** Nexora does **not** include an automatic in-app updater yet. When new versions are released, download and run the newer installer from GitHub Releases. Your settings, conversations, profile data, Whisper models, and Windows Credential Manager keys are preserved because the app identifier (`com.aidesktop.copilot`) and WiX upgrade code stay consistent.
+- **Updating:** VeilCopilot does **not** include an automatic in-app updater yet. When new versions are released, download and run the newer installer from GitHub Releases. Your settings, conversations, profile data, Whisper models, and Windows Credential Manager keys are preserved because the app identifier (`com.aidesktop.copilot`) and WiX upgrade code stay consistent.
 - **Uninstalling:** Open Windows **Settings → Apps → Installed apps → Nexora → Uninstall**.

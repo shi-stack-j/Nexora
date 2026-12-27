@@ -169,7 +169,7 @@ export function SettingsPage() {
                 toggleAlwaysOnTop(checked).catch(() => {});
               }}
               label="Always on top"
-              description="Keeps the Nexora window above other desktop windows."
+              description="Keeps the VeilCopilot window above other desktop windows."
             />
 
             <div className="ui-divider" style={{ margin: "2px 0" }} />

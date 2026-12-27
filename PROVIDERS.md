@@ -1,6 +1,6 @@
-# Nexora — AI Providers Guide
+# VeilCopilot — AI Providers Guide
 
-Nexora supports **14 local and cloud AI providers**. API keys are stored exclusively in **Windows Credential Manager** (DPAPI-encrypted, per provider under `com.aidesktop.copilot/provider/<id>`). Non-secret endpoint URLs and model selections persist in `settings.json`. Keys are never logged, never stored in JSON/browser storage, and never silently forwarded to another provider.
+VeilCopilot supports **14 local and cloud AI providers**. API keys are stored exclusively in **Windows Credential Manager** (DPAPI-encrypted, per provider under `com.aidesktop.copilot/provider/<id>`). Non-secret endpoint URLs and model selections persist in `settings.json`. Keys are never logged, never stored in JSON/browser storage, and never silently forwarded to another provider.
 
 ## Existing Providers (Unchanged)
 

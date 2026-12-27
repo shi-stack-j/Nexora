@@ -66,7 +66,7 @@ export function FloatingWidget() {
       <div
         className="ow-bar"
         role="toolbar"
-        aria-label="Nexora floating bar"
+        aria-label="VeilCopilot floating bar"
         title={combinedError || undefined}
       >
         {/* 6-dot drag grip */}
@@ -90,7 +90,7 @@ export function FloatingWidget() {
           <span className="ow-logo" aria-hidden="true">
             <BrandMark size={14} />
           </span>
-          <span className="ow-brand-text">Nexora</span>
+          <span className="ow-brand-text">VeilCopilot</span>
         </button>
 
         <span className="ow-sep" aria-hidden="true" />

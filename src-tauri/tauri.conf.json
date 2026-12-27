@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Nexora",
+        "title": "VeilCopilot",
         "width": 900,
         "height": 600,
         "center": true,
@@ -27,7 +27,7 @@
     "active": true,
     "targets": ["nsis", "msi"],
     "publisher": "Nexora",
-    "shortDescription": "Nexora — Your AI. Your Workspace. Your Control.",
+    "shortDescription": "VeilCopilot — Your AI. Your Workspace. Your Control.",
     "longDescription": "Local-first Windows desktop AI workspace with live microphone and system audio transcription, multi-provider streaming chat, and screen-sharing privacy.",
     "icon": [
       "icons/32x32.png",
