@@ -171,6 +171,7 @@ pub struct ModelStatus {
     pub model_exists: bool,
     pub engine_ready: bool,
     pub initializing: bool,
+    pub migrating: bool,
 }
 
 /// Per-source privacy-safe pipeline diagnostics (counts, timings, PCM stats, error).
@@ -449,6 +450,7 @@ pub struct StreamingModelStatus {
     pub initializing: bool,
     pub models_root: Option<String>,
     pub whisper_engine_ready: bool,
+    pub migrating: bool,
 }
 
 pub struct AppState {
@@ -1085,6 +1087,7 @@ impl AppState {
             model_exists,
             engine_ready,
             initializing: self.engine_initializing.load(Ordering::SeqCst),
+            migrating: false,
         })
     }
 
@@ -1155,7 +1158,12 @@ pub fn get_model_status_command(
         }
     }
     let name = model_name.unwrap_or_else(|| "base".to_string());
-    state.model_status(&name)
+    let mut status = state.model_status(&name)?;
+    status.migrating = app
+        .state::<crate::storage::StorageState>()
+        .migration()
+        .is_model_migrating(&name);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1164,6 +1172,15 @@ pub async fn download_model_command(
     state: State<'_, AppState>,
     model_name: String,
 ) -> Result<String, String> {
+    if app
+        .state::<crate::storage::StorageState>()
+        .migration()
+        .is_models_active()
+    {
+        return Err(
+            "Model migration is currently in progress; please wait before downloading.".to_string(),
+        );
+    }
     if state
         .model_manager
         .lock()
@@ -1229,6 +1246,12 @@ pub async fn start_transcription_command(
             "Cannot replace Whisper engine while transcription pipeline is running or stopping"
                 .to_string(),
         );
+    }
+    if storage.migration().is_model_migrating(&model_name) {
+        return Err(format!(
+            "Model '{}' is currently migrating from Nexora; please wait until copying completes.",
+            model_name
+        ));
     }
 
     // Avoid reloading the same model from disk (saves hundreds of MB of I/O and RAM churn).
@@ -2445,6 +2468,11 @@ pub fn get_streaming_model_status_command(
         .map(|g| g.as_str().to_string())
         .unwrap_or_else(|_| AsrEngineKind::Whisper.as_str().to_string());
 
+    let migrating = app
+        .state::<crate::storage::StorageState>()
+        .migration()
+        .is_model_migrating(&id);
+
     Ok(StreamingModelStatus {
         active_engine,
         model_id: id,
@@ -2454,6 +2482,7 @@ pub fn get_streaming_model_status_command(
         initializing: state.streaming_initializing.load(Ordering::SeqCst),
         models_root,
         whisper_engine_ready,
+        migrating,
     })
 }
 
@@ -2463,6 +2492,15 @@ pub async fn download_streaming_model_command(
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<String, String> {
+    if app
+        .state::<crate::storage::StorageState>()
+        .migration()
+        .is_models_active()
+    {
+        return Err(
+            "Model migration is currently in progress; please wait before downloading.".to_string(),
+        );
+    }
     if state
         .model_manager
         .lock()
@@ -2995,6 +3033,7 @@ pub async fn ensure_selected_engine_ready(
             persist_asr_setting(storage, Some(target_engine), Some(&model_id), None);
         }
         AsrEngineKind::Whisper => {
+            check_whisper_model_not_migrating(storage, &model_id)?;
             let already_ready = tx_state.engine.lock().map(|g| g.is_some()).unwrap_or(false)
                 && whisper_loaded.as_deref() == Some(model_id.as_str());
             if already_ready {
@@ -3024,6 +3063,19 @@ pub async fn ensure_selected_engine_ready(
     }
 
     Ok((target_engine, model_id, resolved_lang))
+}
+
+pub(crate) fn check_whisper_model_not_migrating(
+    storage: &crate::storage::StorageState,
+    model_id: &str,
+) -> Result<(), String> {
+    if storage.migration().is_model_migrating(model_id) {
+        return Err(format!(
+            "Whisper model '{}' is currently migrating from Nexora; please wait until copying completes.",
+            model_id
+        ));
+    }
+    Ok(())
 }
 
 /// Centralized session start workflow used by Assistant Panel, Floating Widget,
@@ -3253,6 +3305,16 @@ pub async fn init_streaming_asr_for_app(
     model_id: Option<String>,
 ) -> Result<(), String> {
     let id = model_id.unwrap_or_else(|| DEFAULT_STREAMING_MODEL_ID.to_string());
+    if app
+        .state::<crate::storage::StorageState>()
+        .migration()
+        .is_model_migrating(&id)
+    {
+        return Err(format!(
+            "Streaming model '{}' is currently migrating from Nexora; please wait until copying completes.",
+            id
+        ));
+    }
     let emit_stage = {
         let app_clone = app.clone();
         let id_clone = id.clone();

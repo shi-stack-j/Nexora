@@ -1,5 +1,6 @@
 use super::conversations::ConversationStore;
 use super::credentials::{CredentialStore, WindowsCredentialStore};
+use super::migration::{MIGRATION_IN_PROGRESS_ERR, MigrationCoordinator};
 use super::profile::ProfileStore;
 use super::settings::SettingsStore;
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ pub struct StorageStores {
 pub struct StorageState {
     stores: Mutex<Option<Arc<StorageStores>>>,
     credentials: Arc<dyn CredentialStore>,
+    migration: Arc<MigrationCoordinator>,
 }
 
 impl Default for StorageState {
@@ -36,6 +38,7 @@ impl StorageState {
         Self {
             stores: Mutex::new(None),
             credentials: Arc::new(WindowsCredentialStore::new()),
+            migration: Arc::new(MigrationCoordinator::new()),
         }
     }
 
@@ -52,7 +55,19 @@ impl StorageState {
         Self {
             stores: Mutex::new(Some(stores)),
             credentials,
+            migration: Arc::new(MigrationCoordinator::new()),
         }
+    }
+
+    pub fn migration(&self) -> Arc<MigrationCoordinator> {
+        Arc::clone(&self.migration)
+    }
+
+    pub fn ensure_tier1_ready(&self) -> Result<(), String> {
+        if !self.migration.is_tier1_ready() {
+            return Err(MIGRATION_IN_PROGRESS_ERR.to_string());
+        }
+        Ok(())
     }
 
     pub fn ensure_initialized(&self, storage_dir: PathBuf) -> Result<(), String> {
@@ -78,6 +93,7 @@ impl StorageState {
     }
 
     pub fn stores(&self) -> Result<Arc<StorageStores>, String> {
+        self.ensure_tier1_ready()?;
         let guard = self
             .stores
             .lock()

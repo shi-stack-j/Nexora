@@ -109,20 +109,19 @@ jobs:
       - name: Build frontend production bundle
         run: npm run build
 
-      - name: Build Tauri Windows installers (NSIS & MSI)
-        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+      - name: Build Tauri Windows installer (NSIS beta; MSI deferred for stable numeric release)
+        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
-      - name: Verify installers & generate SHA-256 checksums
+      - name: Verify installer, runtime DLLs & generate SHA-256 checksums
         shell: pwsh
         run: ./scripts/verify-windows-release.ps1 -TargetTriple x86_64-pc-windows-msvc
 
-      - name: Upload Windows installers and checksums
+      - name: Upload Windows installer and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: Nexora-windows-x64
+          name: VeilCopilot-windows-x64
           retention-days: 14
           if-no-files-found: error
           path: |
             dist-release/*.exe
-            dist-release/*.msi
             dist-release/SHA256SUMS.txt

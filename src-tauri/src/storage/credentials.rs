@@ -2,7 +2,8 @@ use crate::intelligence::ProviderId;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const CREDENTIAL_SERVICE_PREFIX: &str = "com.aidesktop.copilot/provider";
+pub const LEGACY_CREDENTIAL_SERVICE_PREFIX: &str = "com.aidesktop.copilot/provider";
+pub const CREDENTIAL_SERVICE_PREFIX: &str = "app.veilcopilot.desktop/provider";
 pub const MAX_CREDENTIAL_BYTES: usize = 2560; // Win32 CRED_MAX_CREDENTIAL_BLOB_SIZE
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

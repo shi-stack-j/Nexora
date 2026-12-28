@@ -28,6 +28,7 @@ fn resolve_provider_api_key(
         return Ok(());
     }
     if config.provider.requires_api_key() {
+        storage.ensure_tier1_ready()?;
         if let Some(secret) = storage
             .credentials()
             .get_api_key(config.provider)

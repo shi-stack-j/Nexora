@@ -1,9 +1,99 @@
 use crate::intelligence::ProviderId;
 use crate::storage::{
-    AppSettings, ConversationsSnapshot, CredentialStatus, SettingsLoadResult, StorageState,
-    StoredConversation, StoredMessage,
+    AppSettings, ConversationsSnapshot, CredentialStatus, MigrationRuntimeStatus,
+    SettingsLoadResult, StorageState, StoredConversation, StoredMessage, migration,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Returns current migration status (never contains secret values or secret lengths).
+#[tauri::command]
+pub fn get_migration_status_command(
+    state: State<'_, StorageState>,
+) -> Result<MigrationRuntimeStatus, String> {
+    Ok(state.migration().snapshot())
+}
+
+/// Safely retries incomplete, deferred, or failed Nexora -> VeilCopilot migration stages.
+/// Idempotent and protected by the Win32 migration mutex.
+#[tauri::command]
+pub async fn retry_migration_command(
+    app: AppHandle,
+    state: State<'_, StorageState>,
+) -> Result<MigrationRuntimeStatus, String> {
+    let coordinator = state.migration();
+    // Atomic single-retry reservation (HIGH-3): prevents duplicate clicks from
+    // launching overlapping retries or overwriting `tier2_done_rx` / `tier2_handle`.
+    let Some(_retry_guard) = coordinator.try_begin_retry() else {
+        return Ok(coordinator.snapshot());
+    };
+    if coordinator.is_models_active() {
+        return Ok(coordinator.snapshot());
+    }
+    let (legacy_opt, new_opt) = coordinator.roots();
+    let (Some(legacy_root), Some(new_root)) = (legacy_opt, new_opt) else {
+        return Ok(coordinator.snapshot());
+    };
+
+    coordinator.reset_cancel();
+    let creds = state.credentials();
+    let coord_t1 = std::sync::Arc::clone(&coordinator);
+    let legacy_t1 = legacy_root.clone();
+    let new_t1 = new_root.clone();
+
+    let tier1_res = tauri::async_runtime::spawn_blocking(move || {
+        coord_t1.set_tier1_state(true, false);
+        migration::run_tier1_migration(
+            &legacy_t1,
+            &new_t1,
+            creds.as_ref(),
+            migration::MIGRATION_MUTEX_NAME,
+            &coord_t1,
+        )
+    })
+    .await
+    .map_err(|e| {
+        coordinator.set_tier1_state(false, false);
+        format!("Migration retry task failed: {}", e)
+    })?;
+
+    let (unlocked, models_pending) =
+        migration::complete_tier1_retry_transition(&coordinator, &tier1_res, || {
+            // MEDIUM-1: Initialize stores BEFORE unlocking `tier1_ready = true`.
+            let storage_state = app.state::<StorageState>();
+            if let Ok(models_dir) = crate::commands::transcription::default_models_dir(&app) {
+                let _ = app
+                    .state::<crate::commands::transcription::AppState>()
+                    .ensure_model_manager(models_dir);
+            }
+            if let Ok(storage_dir) = crate::storage::default_storage_dir(&app) {
+                let _ = storage_state.ensure_initialized(storage_dir);
+            }
+        });
+
+    if unlocked {
+        let snap = coordinator.snapshot();
+        let _ = app.emit("migration-tier1-ready", &snap);
+        let _ = app.emit("migration-status-updated", &snap);
+
+        if models_pending {
+            // L-1: `models_active` was already reserved once above BEFORE unlocking Tier 1.
+            let app_t2 = app.clone();
+            migration::spawn_tier2_worker(
+                legacy_root,
+                new_root,
+                std::sync::Arc::clone(&coordinator),
+                move |snap| {
+                    let _ = app_t2.emit("migration-status-updated", snap);
+                },
+            );
+        }
+    } else {
+        // HIGH-1: Keep `tier1_ready = false` when Tier 1 failed or is LOCKED_BY_OTHER.
+        let _ = app.emit("migration-status-updated", coordinator.snapshot());
+    }
+
+    Ok(coordinator.snapshot())
+}
 
 /// Stores or updates a provider API key in Windows Credential Manager.
 /// Never returns or logs the secret.
@@ -13,6 +103,7 @@ pub fn set_provider_api_key_command(
     provider: ProviderId,
     api_key: String,
 ) -> Result<CredentialStatus, String> {
+    state.ensure_tier1_ready()?;
     let creds = state.credentials();
     creds
         .set_api_key(provider, &api_key)
@@ -26,6 +117,7 @@ pub fn delete_provider_api_key_command(
     state: State<'_, StorageState>,
     provider: ProviderId,
 ) -> Result<CredentialStatus, String> {
+    state.ensure_tier1_ready()?;
     let creds = state.credentials();
     let deleted = creds.delete_api_key(provider).map_err(|e| e.to_string())?;
     tracing::info!(provider = %provider, deleted, "Deleted provider API key from credential store");
@@ -38,6 +130,7 @@ pub fn get_provider_credential_status_command(
     state: State<'_, StorageState>,
     provider: ProviderId,
 ) -> Result<CredentialStatus, String> {
+    state.ensure_tier1_ready()?;
     Ok(state.credentials().status(provider))
 }
 
@@ -45,24 +138,9 @@ pub fn get_provider_credential_status_command(
 pub fn list_provider_credential_statuses_command(
     state: State<'_, StorageState>,
 ) -> Result<Vec<CredentialStatus>, String> {
+    state.ensure_tier1_ready()?;
     let creds = state.credentials();
-    Ok(vec![
-        creds.status(ProviderId::FreeLlmApi),
-        creds.status(ProviderId::OpenAi),
-        creds.status(ProviderId::Groq),
-        creds.status(ProviderId::OpenRouter),
-        creds.status(ProviderId::Ollama),
-        creds.status(ProviderId::Gemini),
-        creds.status(ProviderId::Anthropic),
-        creds.status(ProviderId::DeepSeek),
-        creds.status(ProviderId::Mistral),
-        creds.status(ProviderId::XAi),
-        creds.status(ProviderId::Together),
-        creds.status(ProviderId::Cerebras),
-        creds.status(ProviderId::Fireworks),
-        creds.status(ProviderId::Perplexity),
-        creds.status(ProviderId::OpenAiCompatible),
-    ])
+    Ok(ProviderId::ALL.iter().map(|p| creds.status(*p)).collect())
 }
 
 #[tauri::command]

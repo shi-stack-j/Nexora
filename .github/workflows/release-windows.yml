@@ -16,6 +16,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Beta releases use NSIS only because WiX v3 rejects non-numeric pre-release suffixes (e.g. -beta.1).
+  # Set to "nsis,msi" for stable numeric releases (e.g. 0.2.0) and add -RequireMsi + dist-release/*.msi below.
+  TAURI_BUNDLES: nsis
 
 jobs:
   release-windows-x64:
@@ -127,7 +130,7 @@ jobs:
             "status=Unsigned beta build (no signing certificate configured)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           }
 
-      - name: Build Tauri Windows installers (NSIS & MSI)
+      - name: Build Tauri Windows installer (NSIS beta; MSI deferred for stable numeric release)
         shell: pwsh
         env:
           WINDOWS_CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERT_THUMBPRINT }}
@@ -135,13 +138,13 @@ jobs:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          $argsList = @("tauri", "build", "--target", "x86_64-pc-windows-msvc", "--bundles", "nsis,msi")
+          $argsList = @("tauri", "build", "--target", "x86_64-pc-windows-msvc", "--bundles", $env:TAURI_BUNDLES)
           $pfxPath = $null
           $cfgPath = $null
           try {
             if ($env:WINDOWS_CERT_THUMBPRINT -and $env:WINDOWS_TIMESTAMP_URL) {
               if ($env:WINDOWS_CERTIFICATE_BASE64) {
-                $pfxPath = Join-Path $env:RUNNER_TEMP "nexora-signing.pfx"
+                $pfxPath = Join-Path $env:RUNNER_TEMP "veilcopilot-signing.pfx"
                 [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
                 $pwd = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
                 Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation "Cert:\CurrentUser\My" -Password $pwd | Out-Null
@@ -165,19 +168,23 @@ jobs:
             if ($cfgPath -and (Test-Path $cfgPath)) { Remove-Item $cfgPath -Force -ErrorAction SilentlyContinue }
           }
 
-      - name: Verify installers & generate SHA-256 checksums
+      - name: Verify installer, runtime DLLs & generate SHA-256 checksums
         shell: pwsh
-        run: ./scripts/verify-windows-release.ps1 -TargetTriple x86_64-pc-windows-msvc
+        run: |
+          $verifyArgs = @{ TargetTriple = "x86_64-pc-windows-msvc" }
+          if ($env:TAURI_BUNDLES -match '\bmsi\b') {
+            $verifyArgs["RequireMsi"] = $true
+          }
+          ./scripts/verify-windows-release.ps1 @verifyArgs
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Nexora-windows-x64-release
+          name: VeilCopilot-windows-x64-release
           retention-days: 30
           if-no-files-found: error
           path: |
             dist-release/*.exe
-            dist-release/*.msi
             dist-release/SHA256SUMS.txt
 
       - name: Create Draft GitHub Release
@@ -187,22 +194,21 @@ jobs:
           draft: true
           prerelease: true
           generate_release_notes: true
-          name: "Nexora ${{ github.ref_name }} (Windows x64)"
+          name: "VeilCopilot ${{ github.ref_name }} (Windows x64)"
           body: |
-            ## Nexora ${{ github.ref_name }} — Windows x64
+            ## VeilCopilot ${{ github.ref_name }} — Windows x64
 
             **Tagline:** Your AI. Your Workspace. Your Control.
             **Platform:** Windows 10/11 (x64)
             **Signing Status:** ${{ steps.signing.outputs.status }}
 
-            ### Installers
-            - `Nexora_x64-setup.exe` — Recommended per-user NSIS installer (Start Menu & optional Desktop shortcut)
-            - `Nexora_*.msi` — Windows Installer package for managed deployments
+            ### Installer
+            - `VeilCopilot_x64-setup.exe` — Recommended per-user NSIS installer (Start Menu & optional Desktop shortcut; bundles required Sherpa-ONNX / ONNX Runtime DLLs beside the executable)
             - `SHA256SUMS.txt` — SHA-256 checksums for verifying downloads
 
+            > **MSI status:** Windows Installer (`.msi`) packaging is deferred until a stable numeric release version because WiX v3 rejects non-numeric pre-release suffixes (such as `-beta.1`).
+            > **Upgrade note:** Existing Nexora (`com.aidesktop.copilot`) users keep their legacy installation and data untouched while VeilCopilot migrates settings, conversations, profile documents, credentials, and models non-destructively into `app.veilcopilot.desktop`.
             > **Note on unsigned builds:** If this release is unsigned, Windows SmartScreen may show a warning on first launch. Always verify `SHA256SUMS.txt` before running any installer.
-            > **Testing note:** Clean Windows VM installation and uninstall testing remains pending prior to declaring a stable release.
           files: |
             dist-release/*.exe
-            dist-release/*.msi
             dist-release/SHA256SUMS.txt

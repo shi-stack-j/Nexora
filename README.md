@@ -18,12 +18,12 @@
 </p>
 
 <p align="center">
-  <strong>Status:</strong> Beta (v0.1.3) &bull;
+  <strong>Status:</strong> Beta (v0.2.0-beta.1) &bull;
   <strong>Platform:</strong> Windows 10/11 (x64) &bull;
   <strong>License:</strong> <a href="LICENSE">MIT</a>
 </p>
 
-> **Beta Notice:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** and **v0.1.1 Beta** are published as prereleases on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases) (unsigned installers; Windows 11 manual NSIS/MSI install & uninstall tested on `v0.1.0`, clean Windows VM testing still pending). **v0.1.3 Beta** packages the unpublished `v0.1.2` streaming transcription upgrades (English Zipformer, Hindi Indic-Lekhan, Roman Hinglish Oriserve Whisper Swift Q5_1, Stop → Start restart reliability, and audio capture improvements) together with the Windows CI Sherpa-ONNX cache-recovery fix.
+> **Beta Notice:** VeilCopilot continues the existing repository at [github.com/shi-stack-j/VeilCopilot](https://github.com/shi-stack-j/VeilCopilot) (renamed from `shi-stack-j/Nexora`, preserving history and historical releases `v0.1.0`–`v0.1.3`). **v0.2.0-beta.1** introduces the full VeilCopilot identity (`app.veilcopilot.desktop`), non-destructive migration from legacy Nexora (`com.aidesktop.copilot`), single-instance focus handling, and bundled Sherpa-ONNX / ONNX Runtime DLLs. This beta ships as an **unsigned NSIS installer only** (`VeilCopilot_0.2.0-beta.1_x64-setup.exe`); MSI packaging is deferred until a stable numeric release version.
 
 ---
 
@@ -212,10 +212,10 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 | Live Assistance & Floating Widget + transparency slider | Implemented & locally tested | Unit tests + DWM alpha-behind transparency |
 | Screen-sharing exclusion (`WDA_EXCLUDEFROMCAPTURE`) & taskbar hiding | Implemented & locally tested | Effective on supported Windows capture APIs only |
 | Profile & context injection (`PDF`, `DOCX`, `TXT`) | Implemented & locally tested | Pure-Rust parsing (`flate2`, `quick-xml`, `encoding_rs`) + unit tests |
-| Shared Markdown & math renderer | Implemented & unit-tested | 40/40 frontend tests pass |
-| NSIS (`.exe`) & WiX (`.msi`) bundling config | Structurally configured | `src-tauri/tauri.conf.json`, `scripts/verify-windows-release.ps1` |
-| GitHub Actions CI & draft release workflows | CI & release workflow verified | `ci-windows.yml` and `release-windows.yml` both passed for `v0.1.0` |
-| Unsigned `.exe` & `.msi` installers | Published beta (`v0.1.0`, `v0.1.1`); `v0.1.2` draft; `v0.1.3` prepared | NSIS EXE install & launch and MSI install, app testing & uninstall manually tested on Windows 11 (`v0.1.0`, user data preserved); clean-VM test pending |
+| Shared Markdown & math renderer | Implemented & unit-tested | 44/44 frontend tests pass |
+| NSIS (`.exe`) & WiX (`.msi`) bundling config | NSIS active for beta; MSI deferred | `src-tauri/tauri.conf.json` bundles 4 Sherpa/ONNX DLLs; MSI deferred until stable numeric version |
+| GitHub Actions CI & draft release workflows | Updated for VeilCopilot NSIS beta | `ci-windows.yml` and `release-windows.yml` verified locally; `v0.1.0` historical run passed |
+| Unsigned Windows installers | Historical Nexora `v0.1.0`–`v0.1.3`; `v0.2.0-beta.1` prepared | Local `VeilCopilot_0.2.0-beta.1_x64-setup.exe` built & verified; clean-VM test pending |
 | Automatic in-app updates | Not implemented | Manual downloads from GitHub Releases planned |
 | macOS / Linux support | Not implemented | Windows 10/11 x64 only |
 
@@ -223,12 +223,12 @@ Live Assistance features a native transparent Tauri window paired with Windows D
 
 ## Windows Installation Instructions
 
-> **Download Status:** Unsigned beta installers for `v0.1.0` and `v0.1.1` are published on [GitHub Releases](https://github.com/shi-stack-j/Nexora/releases), and `v0.1.3` builds via `.github/workflows/release-windows.yml`. Clean Windows VM testing remains pending. The full end-user flow is documented in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
+> **Download Status:** Unsigned beta installers are published on [GitHub Releases](https://github.com/shi-stack-j/VeilCopilot/releases). For **`v0.2.0-beta.1`**, only the per-user **NSIS installer** is provided (MSI packaging is deferred until a stable numeric release version). Clean Windows VM testing remains pending. The full end-user flow is documented in [docs/WINDOWS_INSTALL.md](docs/WINDOWS_INSTALL.md):
 
-1. Download `Nexora_x64-setup.exe` (recommended per-user installer) or `Nexora_<version>_x64_en-US.msi` from the official GitHub Releases page, along with `SHA256SUMS.txt`.
-2. Verify the SHA-256 hash in PowerShell (`Get-FileHash .\Nexora_x64-setup.exe -Algorithm SHA256`).
+1. Download `VeilCopilot_0.2.0-beta.1_x64-setup.exe` (or `VeilCopilot_x64-setup.exe` from the GitHub Release assets) along with `SHA256SUMS.txt`.
+2. Verify the SHA-256 hash in PowerShell (`Get-FileHash .\VeilCopilot_x64-setup.exe -Algorithm SHA256`).
 3. Run the installer — **no Node.js, Rust, or Visual Studio required**.
-4. Launch **Nexora** from the Start Menu.
+4. Launch **VeilCopilot** from the Start Menu.
 5. Configure an AI provider (or connect local **Ollama**).
 6. Download a Whisper model (`base` recommended first) when you want local transcription.
 7. Start using VeilCopilot.
@@ -239,11 +239,11 @@ Because zero-budget releases will initially be **unsigned**, Windows SmartScreen
 
 ## First-Run Setup
 
-1. Launch **VeilCopilot** (Start Menu entry currently remains **Nexora** while `productName` is transitional).
+1. Launch **VeilCopilot** from the Start Menu (`%LOCALAPPDATA%\VeilCopilot`). Existing Nexora (`com.aidesktop.copilot`) users keep their legacy installation and data untouched while VeilCopilot migrates settings, conversations, profile documents, credentials, and models non-destructively into `app.veilcopilot.desktop`.
 2. Open **AI Providers**, select a provider, and either:
    - Use **Ollama** (`http://127.0.0.1:11434`, no key required), or
    - Enter an API key (saved encrypted in Windows Credential Manager) and click **Save Key**, then **Test & Discover Models** (or **Verify Connection** for Perplexity).
-3. *(Optional)* Open **Transcription** and download the `base` Whisper model (~142 MB) into `%LOCALAPPDATA%\com.aidesktop.copilot\models`.
+3. *(Optional)* Open **Transcription** and download the `base` Whisper model (~142 MB) into `%LOCALAPPDATA%\app.veilcopilot.desktop\models`.
 4. *(Optional)* Open **Profile** to add background, resume text, or an active job description.
 5. *(Optional)* Open **Settings** to toggle screen-sharing privacy or customize global shortcuts.
 
@@ -252,7 +252,7 @@ Because zero-budget releases will initially be **unsigned**, Windows SmartScreen
 ## Provider Configuration
 
 - Endpoint URLs, model selection, and active provider persist in `settings.json`.
-- API keys are stored only in Windows Credential Manager (`com.aidesktop.copilot/provider/<id>`).
+- API keys are stored only in Windows Credential Manager (`app.veilcopilot.desktop/provider/<id>`; legacy `com.aidesktop.copilot/provider/<id>` entries are read non-destructively during migration).
 - Clicking **Verify Connection** on Perplexity sends a 1-token chat completion ping (minimal provider token usage may apply) because Perplexity does not expose a universal public `GET /models` list endpoint.
 - See [PROVIDERS.md](PROVIDERS.md) for full details per provider.
 
@@ -318,7 +318,7 @@ npm run tauri dev
 ### Build Production Installers
 
 ```powershell
-npx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
 powershell -ExecutionPolicy Bypass -File ./scripts/verify-windows-release.ps1 -TargetTriple x86_64-pc-windows-msvc
 ```
 
@@ -329,7 +329,7 @@ See [RELEASE.md](RELEASE.md) for the complete zero-budget CI/CD and release proc
 ## Testing Instructions
 
 ```powershell
-# Frontend unit tests (40 tests)
+# Frontend unit tests (44 tests)
 node --test src/utils/*.test.mjs
 
 # Production frontend bundle
@@ -346,7 +346,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 ## Troubleshooting
 
 - **Missing WebView2 during install:** Ensure internet access so the silent WebView2 bootstrapper can complete.
-- **"Whisper Model Not Downloaded":** Download `base` (or `small`/`medium`) in **Transcription**, or check `%LOCALAPPDATA%\com.aidesktop.copilot\models`.
+- **"Whisper Model Not Downloaded":** Download `base` (or `small`/`medium`) in **Transcription**, or check `%LOCALAPPDATA%\app.veilcopilot.desktop\models` (legacy Nexora models remain intact in `%LOCALAPPDATA%\com.aidesktop.copilot\models`).
 - **Ollama unreachable:** Verify Ollama is running locally and reachable at `http://127.0.0.1:11434` (or update the custom endpoint in **AI Providers**).
 - **Provider test fails with 401/403/429:** Re-check your API key, account quota, and selected model ID in **AI Providers**.
 - **Screen-sharing exclusion unavailable:** Confirm Windows 10 build 19041+ or Windows 11 and test with your specific capture app.
@@ -374,6 +374,16 @@ Contributions, bug reports, and documentation improvements are welcome! See [CON
 - Pin authoritative SHA-256 digests for Whisper models in `model_manager.rs` and tighten Tauri CSP (`app.security.csp`).
 - Automated transitive Cargo license audit (`cargo-deny` / `cargo-about`) and optional free OSS code signing evaluation.
 - Improved Hindi / Roman Hinglish transcription accuracy and optional vision/tool-calling support.
+
+---
+
+## What's New in v0.2.0-beta.1
+
+- **VeilCopilot identity & packaging:** Updated product name, publisher, window titles, icons, SVG brand assets, license copyright (`VeilCopilot Contributors`), and version to `0.2.0-beta.1` with identifier `app.veilcopilot.desktop`.
+- **Non-destructive Nexora migration:** Safely migrates settings, conversations, atomic profile directories, all 15 provider credentials, and local models from legacy `com.aidesktop.copilot` without deleting or overwriting legacy data or existing VeilCopilot files. Includes the L-1 retry reservation fix ensuring `models_active` is reserved before unlocking `tier1_ready`.
+- **Single-instance focus handling:** Race-free per-session mutex ensures launching a second instance focuses the existing VeilCopilot window instead of opening a duplicate process.
+- **Native runtime DLL packaging fix:** Bundled `sherpa-onnx-c-api.dll`, `sherpa-onnx-cxx-api.dll`, `onnxruntime.dll`, and `onnxruntime_providers_shared.dll` beside `ai-desktop-copilot.exe` via `bundle.resources` in `src-tauri/tauri.conf.json`.
+- **NSIS-only beta:** Ships `VeilCopilot_0.2.0-beta.1_x64-setup.exe`; MSI packaging is deferred until a stable numeric release version (WiX v3 rejects non-numeric pre-release suffixes).
 
 ---
 

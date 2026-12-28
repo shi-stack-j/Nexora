@@ -1,6 +1,6 @@
 # Third-Party Notices & Dependency License Review
 
-This document records the license review performed for **Nexora** prior to its initial public release. Nexora itself is distributed under the [MIT License](LICENSE) (`Copyright (c) 2026 Nexora Contributors`).
+This document records the license review performed for **VeilCopilot** (formerly Nexora) prior to its public release. VeilCopilot itself is distributed under the [MIT License](LICENSE) (`Copyright (c) 2026 VeilCopilot Contributors`).
 
 > **Scope & Honesty Note:** All **direct** npm and Cargo dependencies and the full `package-lock.json` license metadata have been inspected. However, **not all 483 transitive packages in `src-tauri/Cargo.lock` have been individually audited**; the Cargo section below covers every direct dependency plus a local Cargo cache scan of 303 cached crates (which may include older versions not in `Cargo.lock`). A full transitive Rust audit (e.g., via `cargo-deny` or `cargo-about` in CI) is recommended before a major stable release.
 
@@ -74,7 +74,7 @@ Source: [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml), [`src-tauri/Cargo.lock`]
   - `option-ext-0.2.0` (`MPL-2.0`)
   - `selectors-0.41.0` (`MPL-2.0`)
 
-**Compatibility assessment:** `MPL-2.0` is a weak file-level copyleft license compatible with distributing an MIT-licensed application, provided any modified `MPL-2.0` source files remain available under `MPL-2.0` and copyright notices are preserved. Nexora does not modify these crates.
+**Compatibility assessment:** `MPL-2.0` is a weak file-level copyleft license compatible with distributing an MIT-licensed application, provided any modified `MPL-2.0` source files remain available under `MPL-2.0` and copyright notices are preserved. VeilCopilot does not modify these crates.
 
 ---
 
@@ -82,7 +82,7 @@ Source: [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml), [`src-tauri/Cargo.lock`]
 
 | Asset | Source | Distribution | License / Terms |
 | --- | --- | --- | --- |
-| Brand logos & app icons (`public/brand/*`, `src-tauri/icons/*`) | Original Nexora vector artwork | Bundled | MIT (project license) |
+| Brand logos & app icons (`public/brand/*`, `src-tauri/icons/*`) | Original VeilCopilot vector artwork | Bundled | MIT (project license) |
 | Lucide icons | `lucide-react` npm package | Bundled | `ISC` — retain Lucide attribution |
 | Whisper GGML models (`ggml-base.bin`, `ggml-small.bin`, `ggml-medium.bin`) | Downloaded at runtime from `https://huggingface.co/ggerganov/whisper.cpp` | **Not bundled** in installers | Subject to upstream `whisper.cpp` / OpenAI Whisper model terms (MIT) |
 | Microsoft Edge WebView2 Runtime | Installed on demand via Tauri `downloadBootstrapper` | **Not bundled** in installers | Subject to Microsoft WebView2 Runtime redistribution/user terms |
@@ -92,8 +92,8 @@ Source: [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml), [`src-tauri/Cargo.lock`]
 
 ## 4. Attribution Checklist for Public Releases
 
-- [x] Include [`LICENSE`](LICENSE) (`Copyright (c) 2026 Nexora Contributors`).
+- [x] Include [`LICENSE`](LICENSE) (`Copyright (c) 2026 VeilCopilot Contributors`).
 - [x] Retain this `THIRD_PARTY_NOTICES.md` file in the repository and future release documentation.
 - [x] Preserve existing `LICENSE` / `NOTICE` obligations for `Apache-2.0` (`cpal`, `hound`, Tauri), `ISC` (`lucide-react`), `BSD-3-Clause` (`encoding_rs`), and `MPL-2.0` crates (unmodified).
-- [ ] Before calling Nexora `1.0` stable, run an automated transitive license audit (e.g., `cargo-deny` or `cargo-about`, both free open-source tools) against all 483 `Cargo.lock` packages.
+- [ ] Before calling VeilCopilot `1.0` stable, run an automated transitive license audit (e.g., `cargo-deny` or `cargo-about`, both free open-source tools) against all 483 `Cargo.lock` packages.
 - [ ] Confirm and pin the copyright notice for upstream `whisper.cpp` compiled via `whisper-rs-sys`.

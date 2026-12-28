@@ -7,6 +7,7 @@ import { AudioSettingsPage } from "./components/AudioSettingsPage";
 import { ProvidersPage } from "./components/ProvidersPage";
 import { ProfilePage } from "./components/ProfilePage";
 import { SettingsPage } from "./components/SettingsPage";
+import { MigrationBanner } from "./components/MigrationBanner";
 import { ToastStack } from "./components/ui";
 
 export default function AppContent() {
@@ -18,6 +19,7 @@ export default function AppContent() {
 
       <div className="app-main">
         <TopHeader />
+        <MigrationBanner />
         <main className="app-content">
           {activeNav === "assistant" && <AssistantWorkspace />}
           {activeNav === "transcription" && <TranscriptionWorkspace />}

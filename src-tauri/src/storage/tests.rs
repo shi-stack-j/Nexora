@@ -376,7 +376,7 @@ fn test_credential_store_lifecycle_redaction_and_unavailable() {
     assert!(validate_api_key(&"x".repeat(3000)).is_err());
     assert_eq!(
         credential_target_name(ProviderId::FreeLlmApi),
-        "com.aidesktop.copilot/provider/freellmapi"
+        "app.veilcopilot.desktop/provider/freellmapi"
     );
 
     // Unavailable credential store fails explicitly without plaintext fallback.

@@ -17,15 +17,18 @@ VeilCopilot uses only free, open-source infrastructure — **no paid hosting, pa
 | Optional cloud AI providers | User-supplied API keys (OpenAI, Gemini, Anthropic, etc.) | Paid/free per vendor | **Not free by default** — billed directly under each user's own vendor account and quota |
 | Code signing *(optional, future)* | None initially (unsigned beta) | $0 initially | Windows SmartScreen may warn on unsigned installers; zero-cost OSS signing programs (e.g., SignPath Foundation) may be evaluated later |
 
-> **Current Status:** The public repository is live at [github.com/shi-stack-j/Nexora](https://github.com/shi-stack-j/Nexora). **v0.1.0 Beta** and **v0.1.1 Beta** are published as prereleases (unsigned installers manually tested on Windows 11 for `v0.1.0` with user data preserved; clean Windows VM testing remains pending). **v0.1.2** remained an unpublished draft; **v0.1.3 Beta** is prepared for release via `.github/workflows/release-windows.yml`.
+> **Current Status:** The repository is at [github.com/shi-stack-j/VeilCopilot](https://github.com/shi-stack-j/VeilCopilot) (renamed in place from `shi-stack-j/Nexora`, preserving history and historical releases `v0.1.0`–`v0.1.3`). Historical **Nexora v0.1.0–v0.1.3** prereleases remain intact. **VeilCopilot v0.2.0-beta.1** is prepared as an **NSIS-only unsigned beta release** via `.github/workflows/release-windows.yml`; MSI packaging is deferred until a stable numeric release version.
 
 ## Compatibility & Identity Guarantees
 
-- **Product / Display Name:** `Nexora`
+- **Product / Display Name:** `VeilCopilot`
+- **Release Version (beta):** `0.2.0-beta.1` (tag `v0.2.0-beta.1`)
 - **Tagline:** `Your AI. Your Workspace. Your Control.`
-- **Preserved Bundle Identifier:** `com.aidesktop.copilot` (intentionally preserved so existing users keep their settings, conversations, profile documents, Whisper models in `%LOCALAPPDATA%\com.aidesktop.copilot\models`, and Windows Credential Manager entries under `com.aidesktop.copilot/provider/*`).
-- **WiX Upgrade Code (pinned):** `8b87b2d9-705d-5833-921b-e0ccf8b75664` (never change across future updates).
-- **Bundler targets:** `["nsis", "msi"]` configured in `src-tauri/tauri.conf.json`.
+- **New Bundle Identifier:** `app.veilcopilot.desktop` (data in `%LOCALAPPDATA%\app.veilcopilot.desktop`, credentials under `app.veilcopilot.desktop/provider/*`)
+- **Legacy Nexora Identifier (read-only migration source):** `com.aidesktop.copilot` (settings, conversations, profile documents, models in `%LOCALAPPDATA%\com.aidesktop.copilot`, and credentials under `com.aidesktop.copilot/provider/*` remain untouched during non-destructive migration)
+- **WiX Upgrade Code (pinned for VeilCopilot):** `01e079e5-a832-42bf-a5c2-e219a1cec782` (distinct from legacy Nexora's `8b87b2d9-705d-5833-921b-e0ccf8b75664`; never change across future VeilCopilot updates)
+- **Bundler targets:** `["nsis", "msi"]` configured in `src-tauri/tauri.conf.json`; **beta builds emit NSIS only** because WiX v3 rejects non-numeric pre-release suffixes (such as `-beta.1`). MSI builds resume on stable numeric versions.
+- **Native runtime DLLs:** `sherpa-onnx-c-api.dll`, `sherpa-onnx-cxx-api.dll`, `onnxruntime.dll`, and `onnxruntime_providers_shared.dll` are bundled beside `ai-desktop-copilot.exe` via `bundle.resources`.
 - **Whisper models:** Downloaded at runtime — never bundled into the installer.
 - **WebView2 runtime:** `downloadBootstrapper` (`silent: true`) keeps installers compact while installing WebView2 automatically on Windows 10 machines that lack it (requires internet during install when absent).
 
@@ -48,29 +51,30 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 node --test src/utils/*.test.mjs
 npm run build
 
-# 2. Generate genuine NSIS (.exe) and WiX (.msi) installers
-npx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+# 2. Generate genuine NSIS (.exe) installer for beta (use --bundles nsis,msi for stable numeric releases)
+npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
-# 3. Verify artifacts and generate dist-release/SHA256SUMS.txt
+# 3. Verify executable, 4 runtime DLLs, canonical NSIS installer, and generate dist-release/SHA256SUMS.txt
+#    (Add -RequireMsi for stable numeric releases.)
 powershell -ExecutionPolicy Bypass -File ./scripts/verify-windows-release.ps1 -TargetTriple x86_64-pc-windows-msvc
 ```
 
 Staged output in `dist-release/`:
-- `Nexora_x64-setup.exe` (NSIS per-user installer)
-- `Nexora_<version>_x64_en-US.msi` (WiX MSI installer)
+- `VeilCopilot_x64-setup.exe` (verified & staged from `VeilCopilot_0.2.0-beta.1_x64-setup.exe`, NSIS per-user installer)
 - `SHA256SUMS.txt` (SHA-256 digests, self-verified by the script)
+- *(Future stable numeric releases with `-RequireMsi` will also include `VeilCopilot_<version>_x64_en-US.msi`.)*
 
 ## Automated GitHub Actions Workflows
 
 1. **Continuous Integration** (`.github/workflows/ci-windows.yml`)
    - Triggers on `push` / `pull_request` to `main` / `master` and manual `workflow_dispatch`.
    - Uses `actions/checkout@v4`, `actions/setup-node@v4` (Node 22), `dtolnay/rust-toolchain@stable`, `KyleMayes/install-llvm-action@v2` (LLVM 17 + `LIBCLANG_PATH`), and `Swatinem/rust-cache@v2`.
-   - Runs `cargo fmt --check`, `cargo check`, `cargo test --lib`, frontend `node --test`, `npm run build`, builds NSIS & MSI installers, verifies checksums via `scripts/verify-windows-release.ps1`, and uploads artifacts (`Nexora-windows-x64`, 14-day retention).
+   - Runs `cargo fmt --check`, `cargo check`, `cargo test --lib`, frontend `node --test`, `npm run build`, builds the NSIS beta installer, verifies checksums and all 4 runtime DLLs via `scripts/verify-windows-release.ps1`, and uploads artifacts (`VeilCopilot-windows-x64`, 14-day retention).
    - Permissions: `contents: read`.
 2. **Draft Release Automation** (`.github/workflows/release-windows.yml`)
-   - Triggers on version tags matching `v*` (e.g., `v0.1.0`, `v1.0.0`) or manual `workflow_dispatch` (note: draft release creation runs only when `startsWith(github.ref, 'refs/tags/v')`).
+   - Triggers on version tags matching `v*` (e.g., `v0.2.0-beta.1`, `v1.0.0`) or manual `workflow_dispatch` (note: draft release creation runs only when `startsWith(github.ref, 'refs/tags/v')`).
    - Runs the full test gate first; any failure stops the workflow before creating a release.
-   - Uploads workflow artifacts (`Nexora-windows-x64-release`, 30-day retention).
+   - Uploads workflow artifacts (`VeilCopilot-windows-x64-release`, 30-day retention).
    - Always creates a **draft** prerelease (`draft: true`, `prerelease: true`, `generate_release_notes: true`) for maintainer review before public publication.
    - Permissions: `contents: write`.
 
@@ -78,16 +82,16 @@ Staged output in `dist-release/`:
 
 ```bash
 # Ensure version matches in package.json, src-tauri/Cargo.toml, and src-tauri/tauri.conf.json
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0-beta.1
+git push origin v0.2.0-beta.1
 ```
 
-Then review the generated draft release in GitHub → **Releases**, verify attached artifacts (`Nexora_x64-setup.exe`, `.msi`, `SHA256SUMS.txt`), test installation on a clean Windows 10/11 VM, and publish manually.
+Then review the generated draft release in GitHub → **Releases**, verify attached artifacts (`VeilCopilot_x64-setup.exe`, `SHA256SUMS.txt`), test installation on a clean Windows 10/11 VM, and publish manually.
 
 ## Verifying SHA-256 Checksums (PowerShell)
 
 ```powershell
-Get-FileHash .\Nexora_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\VeilCopilot_x64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -107,5 +111,5 @@ Get-Content .\SHA256SUMS.txt
 - **Missing NSIS / WiX tools:** Tauri downloads them automatically into `%LOCALAPPDATA%\tauri\`. Ensure outbound HTTPS is allowed during the first build.
 - **MSVC linker errors (`link.exe` not found):** Run from a Visual Studio Developer PowerShell or call `vcvars64.bat`.
 - **LLVM / `libclang.dll` missing:** Install LLVM and set `LIBCLANG_PATH` to `<LLVM>\bin`.
-- **WiX upgrade mismatch:** Keep `bundle.windows.wix.upgradeCode` unchanged (`8b87b2d9-705d-5833-921b-e0ccf8b75664`) across every version.
-- **Duplicate `com.aidesktop.copilot` data warning:** Never alter `identifier` in `tauri.conf.json` without implementing a data/credential migration path first.
+- **WiX upgrade mismatch:** Keep `bundle.windows.wix.upgradeCode` unchanged (`01e079e5-a832-42bf-a5c2-e219a1cec782`) across every future VeilCopilot version.
+- **Duplicate `com.aidesktop.copilot` data warning:** Never alter `identifier` in `tauri.conf.json` without implementing a data/credential migration path first; legacy `com.aidesktop.copilot` remains a read-only migration source.

@@ -56,6 +56,24 @@ pub enum ProviderId {
 }
 
 impl ProviderId {
+    pub const ALL: [ProviderId; 15] = [
+        ProviderId::FreeLlmApi,
+        ProviderId::OpenAi,
+        ProviderId::Groq,
+        ProviderId::OpenRouter,
+        ProviderId::Ollama,
+        ProviderId::Gemini,
+        ProviderId::Anthropic,
+        ProviderId::DeepSeek,
+        ProviderId::Mistral,
+        ProviderId::XAi,
+        ProviderId::Together,
+        ProviderId::Cerebras,
+        ProviderId::Fireworks,
+        ProviderId::Perplexity,
+        ProviderId::OpenAiCompatible,
+    ];
+
     pub fn display_name(&self) -> &'static str {
         match self {
             ProviderId::FreeLlmApi => "FreeLLMAPI",

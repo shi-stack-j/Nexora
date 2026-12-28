@@ -2301,6 +2301,11 @@ export function AppProvider({ children }) {
   // Hydrate persisted non-secret settings, credential availability (never raw keys), and conversations on startup.
   useEffect(() => {
     let active = true;
+    let unlistenTier1;
+
+    const isMigrationBusy = (res) =>
+      res?.status === "rejected" &&
+      String(res.reason || "").includes("MIGRATION_IN_PROGRESS");
 
     const hydrate = async () => {
       const [settingsRes, credsRes, convsRes, winRes, profileRes] = await Promise.allSettled([
@@ -2312,6 +2317,16 @@ export function AppProvider({ children }) {
       ]);
 
       if (!active) return;
+
+      if (
+        isMigrationBusy(settingsRes) ||
+        isMigrationBusy(credsRes) ||
+        isMigrationBusy(convsRes) ||
+        isMigrationBusy(profileRes)
+      ) {
+        // Keep `settingsHydratedRef.current = false` so auto-save never overwrites legacy data.
+        return;
+      }
 
       if (settingsRes.status === "fulfilled" && settingsRes.value?.settings) {
         const s = settingsRes.value.settings;
@@ -2451,9 +2466,29 @@ export function AppProvider({ children }) {
       settingsHydratedRef.current = true;
     };
 
-    hydrate();
+    // MEDIUM-3: Register `migration-tier1-ready` listener BEFORE invoking `hydrate()`
+    // so a completion event arriving between hydration returning MIGRATION_IN_PROGRESS
+    // and listener attachment can never be missed.
+    const start = async () => {
+      try {
+        const stop = await listen("migration-tier1-ready", () => {
+          if (active) hydrate();
+        });
+        if (active) unlistenTier1 = stop;
+        else stop();
+      } catch {
+        // Outside Tauri runtime
+      }
+      if (active) {
+        await hydrate();
+      }
+    };
+
+    start();
+
     return () => {
       active = false;
+      if (unlistenTier1) unlistenTier1();
     };
   }, [addToast]);
 
