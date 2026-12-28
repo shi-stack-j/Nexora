@@ -44,6 +44,7 @@ import {
   hideLivePanel,
   minimizeCurrentWindow,
 } from "../services/tauri";
+import { formatOverlayStatusLabel } from "../utils/overlayTranscriptionState";
 
 const QUICK_ACTIONS = [
   {
@@ -96,7 +97,11 @@ export function LiveAssistancePanel() {
     sessionActive,
     sessionStartedAtMs,
     transcripts,
-    transcriptionState,
+    sessionState,
+    engineState,
+    activeEngine,
+    loadedModelId,
+    activeLanguage,
     transcriptionError,
     messages,
     streaming,
@@ -556,17 +561,10 @@ export function LiveAssistancePanel() {
             )}
           </span>
           <span className="ol-subbar__item mono">
-            {transcriptionState === "initializing"
-              ? "Initializing engine…"
-              : transcriptionState === "error"
-                ? "Engine error"
-                : transcriptionState === "finalizing"
-                  ? "Finalizing…"
-                  : transcriptionState === "running"
-                    ? "Live transcribing"
-                    : sessionActive
-                      ? "Audio active"
-                      : "Audio idle"}{" "}
+            {formatOverlayStatusLabel(
+              { sessionState, engineState, activeEngine, loadedModelId, activeLanguage },
+              sessionActive,
+            )}{" "}
             · {transcripts.length} segment
             {transcripts.length === 1 ? "" : "s"}
           </span>

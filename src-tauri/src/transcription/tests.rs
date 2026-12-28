@@ -4246,4 +4246,438 @@ mod tests {
         assert_eq!(seen_epochs.len(), 5);
         assert_eq!(seen_ids.len(), 10);
     }
+
+    #[test]
+    fn test_streaming_model_readiness_and_en_hi_en_switching() {
+        use crate::commands::transcription::{AppState, init_streaming_asr_with_loader};
+        use crate::transcription::streaming_asr::{
+            AsrEngineKind, AsrError, AsrStream, RawStreamHypothesis, StreamingAsrEngine,
+        };
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        struct NoopStream;
+        impl AsrStream for NoopStream {
+            fn source(&self) -> &str {
+                "noop"
+            }
+            fn accept_waveform(&mut self, _: u32, _: &[f32]) -> Result<(), AsrError> {
+                Ok(())
+            }
+            fn input_finished(&mut self) {}
+            fn decode_available(&mut self) -> Result<Option<RawStreamHypothesis>, AsrError> {
+                Ok(None)
+            }
+            fn is_endpoint(&self) -> bool {
+                false
+            }
+            fn reset(&mut self) {}
+        }
+
+        struct MockStreamingEngine {
+            id: String,
+            lang: String,
+        }
+        impl StreamingAsrEngine for MockStreamingEngine {
+            fn kind(&self) -> AsrEngineKind {
+                AsrEngineKind::SherpaOnnxStreaming
+            }
+            fn model_id(&self) -> &str {
+                &self.id
+            }
+            fn language(&self) -> &str {
+                &self.lang
+            }
+            fn chunk_ms(&self) -> u32 {
+                320
+            }
+            fn chunk_samples(&self) -> usize {
+                5120
+            }
+            fn create_stream(&self, _: &str) -> Result<Box<dyn AsrStream>, AsrError> {
+                Ok(Box::new(NoopStream))
+            }
+        }
+
+        let en_id = "zipformer-en-2023-06-26";
+        let hi_id = "indic-lekhan-hi";
+        let state = AppState::new();
+
+        // Initially nothing is ready.
+        assert!(!state.is_streaming_model_ready(en_id));
+        assert!(!state.is_streaming_model_ready(hi_id));
+
+        // 1) Initialize English: EN ready, HI NOT ready, active_language == "en".
+        init_streaming_asr_with_loader(
+            &state,
+            en_id,
+            Duration::from_secs(5),
+            |_, _| {},
+            || {
+                Ok(Arc::new(MockStreamingEngine {
+                    id: en_id.to_string(),
+                    lang: "en".to_string(),
+                }) as Arc<dyn StreamingAsrEngine>)
+            },
+        )
+        .expect("EN init should succeed");
+        assert!(state.is_streaming_model_ready(en_id));
+        assert!(!state.is_streaming_model_ready(hi_id));
+        assert_eq!(
+            state.loaded_streaming_model_id.lock().unwrap().as_deref(),
+            Some(en_id)
+        );
+        assert_eq!(state.active_language.lock().unwrap().as_deref(), Some("en"));
+
+        // 2) Active-pipeline guard: cannot replace EN with HI while running.
+        state.try_mark_pipeline_running().unwrap();
+        let active_err = init_streaming_asr_with_loader(
+            &state,
+            hi_id,
+            Duration::from_secs(5),
+            |_, _| {},
+            || Err("must not load while running".into()),
+        );
+        assert!(active_err.is_err());
+        assert!(state.is_streaming_model_ready(en_id));
+        assert!(!state.is_streaming_model_ready(hi_id));
+        state.stop_pipeline_workers().unwrap();
+
+        // 3) Switch EN -> HI: HI ready, EN NOT ready, active_language == "hi".
+        init_streaming_asr_with_loader(
+            &state,
+            hi_id,
+            Duration::from_secs(5),
+            |_, _| {},
+            || {
+                Ok(Arc::new(MockStreamingEngine {
+                    id: hi_id.to_string(),
+                    lang: "hi".to_string(),
+                }) as Arc<dyn StreamingAsrEngine>)
+            },
+        )
+        .expect("HI init should succeed");
+        assert!(state.is_streaming_model_ready(hi_id));
+        assert!(!state.is_streaming_model_ready(en_id));
+        assert_eq!(
+            state.loaded_streaming_model_id.lock().unwrap().as_deref(),
+            Some(hi_id)
+        );
+        assert_eq!(state.active_language.lock().unwrap().as_deref(), Some("hi"));
+
+        // 4) Switch HI -> EN: EN ready again, HI NOT ready, active_language == "en".
+        init_streaming_asr_with_loader(
+            &state,
+            en_id,
+            Duration::from_secs(5),
+            |_, _| {},
+            || {
+                Ok(Arc::new(MockStreamingEngine {
+                    id: en_id.to_string(),
+                    lang: "en".to_string(),
+                }) as Arc<dyn StreamingAsrEngine>)
+            },
+        )
+        .expect("EN reload should succeed");
+        assert!(state.is_streaming_model_ready(en_id));
+        assert!(!state.is_streaming_model_ready(hi_id));
+        assert_eq!(state.active_language.lock().unwrap().as_deref(), Some("en"));
+
+        // 5) Repeated init of already-loaded model re-syncs active_language without reloading.
+        state.set_active_language(Some("hi".to_string()));
+        init_streaming_asr_with_loader(
+            &state,
+            en_id,
+            Duration::from_secs(5),
+            |_, _| {},
+            || Err("must not reload identical model".into()),
+        )
+        .expect("repeat init must succeed without reload");
+        assert_eq!(state.active_language.lock().unwrap().as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn test_tray_and_widget_resolution_respects_selected_hindi_and_engine_switch() {
+        use crate::commands::transcription::{
+            infer_effective_request_language, resolve_language_for_engine_switch,
+            resolve_target_engine_and_model,
+        };
+        use crate::transcription::streaming_asr::AsrEngineKind;
+
+        let en_id = "zipformer-en-2023-06-26";
+        let hi_id = "indic-lekhan-hi";
+
+        // 1) Tray/Floating Widget passes (None, None, None): EN is still loaded,
+        //    but user switched language to "hi" and persisted "indic-lekhan-hi".
+        let eff_lang = infer_effective_request_language(
+            None,
+            None,
+            None,
+            AsrEngineKind::SherpaOnnxStreaming,
+            "sherpa_onnx_streaming",
+            hi_id,
+            "Hindi",
+            Some(en_id),
+            None,
+            Some("hi"),
+        );
+        assert_eq!(eff_lang.as_deref(), Some("hi"));
+        let (eng, model, lang) = resolve_target_engine_and_model(
+            None,
+            None,
+            eff_lang.as_deref(),
+            AsrEngineKind::SherpaOnnxStreaming,
+            "sherpa_onnx_streaming",
+            hi_id,
+            "base",
+            Some(en_id),
+            None,
+        );
+        assert_eq!(eng, AsrEngineKind::SherpaOnnxStreaming);
+        assert_eq!(model, hi_id);
+        assert_eq!(lang, "hi");
+
+        // 2) Reverse: HI is still loaded, user switched back to "en" / Zipformer EN.
+        let eff_en = infer_effective_request_language(
+            None,
+            None,
+            None,
+            AsrEngineKind::SherpaOnnxStreaming,
+            "sherpa_onnx_streaming",
+            en_id,
+            "English",
+            Some(hi_id),
+            None,
+            Some("en"),
+        );
+        assert_eq!(eff_en.as_deref(), Some("en"));
+        let (eng, model, lang) = resolve_target_engine_and_model(
+            None,
+            None,
+            eff_en.as_deref(),
+            AsrEngineKind::SherpaOnnxStreaming,
+            "sherpa_onnx_streaming",
+            en_id,
+            "base",
+            Some(hi_id),
+            None,
+        );
+        assert_eq!(eng, AsrEngineKind::SherpaOnnxStreaming);
+        assert_eq!(model, en_id);
+        assert_eq!(lang, "en");
+
+        // 3) Hindi WITHOUT indic-lekhan-hi still falls back to Whisper (no English Zipformer misuse).
+        let eff_hi_whisper = infer_effective_request_language(
+            None,
+            None,
+            None,
+            AsrEngineKind::SherpaOnnxStreaming,
+            "sherpa_onnx_streaming",
+            en_id,
+            "Hindi",
+            Some(en_id),
+            None,
+            Some("hi"),
+        );
+        assert_eq!(eff_hi_whisper.as_deref(), Some("hi"));
+        let (eng, model, lang) = resolve_target_engine_and_model(
+            None,
+            None,
+            eff_hi_whisper.as_deref(),
+            AsrEngineKind::SherpaOnnxStreaming,
+            "sherpa_onnx_streaming",
+            en_id,
+            "small",
+            Some(en_id),
+            None,
+        );
+        assert_eq!(eng, AsrEngineKind::Whisper);
+        assert_eq!(model, "small");
+        assert_eq!(lang, "hi");
+
+        // 4) Switching back from Whisper to Sherpa-ONNX preserves Hindi when indic-lekhan-hi is persisted.
+        assert_eq!(
+            resolve_language_for_engine_switch(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some(en_id),
+                hi_id
+            ),
+            Some("hi")
+        );
+        assert_eq!(
+            resolve_language_for_engine_switch(AsrEngineKind::SherpaOnnxStreaming, None, hi_id),
+            Some("hi")
+        );
+        assert_eq!(
+            resolve_language_for_engine_switch(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some(hi_id),
+                en_id
+            ),
+            Some("en")
+        );
+        assert_eq!(
+            resolve_language_for_engine_switch(AsrEngineKind::Whisper, Some(hi_id), hi_id),
+            None
+        );
+    }
+
+    #[test]
+    fn test_risk2_language_change_immediately_syncs_streaming_model() {
+        use crate::commands::transcription::{
+            AppState, streaming_model_for_language_change, sync_streaming_model_on_language_change,
+        };
+        use crate::storage::StorageState;
+        use crate::storage::credentials::{CredentialError, CredentialStore, SecretString};
+        use crate::transcription::streaming_asr::AsrEngineKind;
+        use crate::transcription::streaming_models::{
+            DEFAULT_STREAMING_MODEL_ID, HINDI_STREAMING_MODEL_ID,
+        };
+        use std::sync::Arc;
+
+        struct NoopCreds;
+        impl CredentialStore for NoopCreds {
+            fn backend_name(&self) -> &'static str {
+                "noop"
+            }
+            fn is_available(&self) -> bool {
+                false
+            }
+            fn set_target(&self, _: &str, _: &str) -> Result<(), CredentialError> {
+                Err(CredentialError::Unavailable("test".into()))
+            }
+            fn get_target(&self, _: &str) -> Result<Option<SecretString>, CredentialError> {
+                Ok(None)
+            }
+            fn delete_target(&self, _: &str) -> Result<bool, CredentialError> {
+                Ok(false)
+            }
+        }
+
+        // Pure helper checks: Hindi -> indic-lekhan-hi, English preserves custom EN model,
+        // Whisper/Hinglish/auto leave streaming_model untouched.
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some("hi"),
+                "zipformer-indian-en"
+            ),
+            Some(HINDI_STREAMING_MODEL_ID.to_string())
+        );
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some("Hindi"),
+                DEFAULT_STREAMING_MODEL_ID
+            ),
+            Some(HINDI_STREAMING_MODEL_ID.to_string())
+        );
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some("en"),
+                "zipformer-indian-en"
+            ),
+            Some("zipformer-indian-en".to_string())
+        );
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some("English"),
+                HINDI_STREAMING_MODEL_ID
+            ),
+            Some(DEFAULT_STREAMING_MODEL_ID.to_string())
+        );
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::Whisper,
+                Some("hi"),
+                "zipformer-indian-en"
+            ),
+            None
+        );
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some("hinglish"),
+                "zipformer-indian-en"
+            ),
+            None
+        );
+        assert_eq!(
+            streaming_model_for_language_change(
+                AsrEngineKind::SherpaOnnxStreaming,
+                Some("auto"),
+                "zipformer-indian-en"
+            ),
+            None
+        );
+
+        // Storage-backed checks using an isolated temp directory (never touches real user data).
+        let temp_dir = std::env::temp_dir().join(format!(
+            "vc-risk2-lang-sync-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let storage = StorageState::with_dir_and_credentials(temp_dir.clone(), Arc::new(NoopCreds));
+        let stores = storage.stores().unwrap();
+
+        let mut initial = stores.settings.load().unwrap().settings;
+        initial.asr_engine = "sherpa_onnx_streaming".to_string();
+        initial.streaming_model = "zipformer-indian-en".to_string();
+        initial.whisper_model = "small".to_string();
+        stores.settings.save(initial).unwrap();
+
+        let state = AppState::new();
+        *state.active_engine.lock().unwrap() = AsrEngineKind::SherpaOnnxStreaming;
+
+        // 1) English selection preserves custom user-selected English model.
+        sync_streaming_model_on_language_change(&state, &storage, Some("en"));
+        let s = stores.settings.load().unwrap().settings;
+        assert_eq!(s.streaming_model, "zipformer-indian-en");
+        assert_eq!(s.whisper_model, "small");
+
+        // 2) Hindi selection immediately persists indic-lekhan-hi (no 300ms wait).
+        sync_streaming_model_on_language_change(&state, &storage, Some("hi"));
+        let s = stores.settings.load().unwrap().settings;
+        assert_eq!(s.streaming_model, HINDI_STREAMING_MODEL_ID);
+        assert_eq!(s.asr_engine, "sherpa_onnx_streaming");
+        assert_eq!(s.whisper_model, "small");
+
+        // 3) Rapid language changes: final selection always wins with no stale model.
+        sync_streaming_model_on_language_change(&state, &storage, Some("en"));
+        sync_streaming_model_on_language_change(&state, &storage, Some("hi"));
+        assert_eq!(
+            stores.settings.load().unwrap().settings.streaming_model,
+            HINDI_STREAMING_MODEL_ID
+        );
+        sync_streaming_model_on_language_change(&state, &storage, Some("en"));
+        assert_eq!(
+            stores.settings.load().unwrap().settings.streaming_model,
+            DEFAULT_STREAMING_MODEL_ID
+        );
+
+        // 4) Whisper engine is completely unaffected.
+        *state.active_engine.lock().unwrap() = AsrEngineKind::Whisper;
+        sync_streaming_model_on_language_change(&state, &storage, Some("hi"));
+        let s = stores.settings.load().unwrap().settings;
+        assert_eq!(s.streaming_model, DEFAULT_STREAMING_MODEL_ID);
+        assert_eq!(s.whisper_model, "small");
+
+        // 5) Active pipeline guard: does not overwrite persisted model while running.
+        *state.active_engine.lock().unwrap() = AsrEngineKind::SherpaOnnxStreaming;
+        state.try_mark_pipeline_running().unwrap();
+        sync_streaming_model_on_language_change(&state, &storage, Some("hi"));
+        assert_eq!(
+            stores.settings.load().unwrap().settings.streaming_model,
+            DEFAULT_STREAMING_MODEL_ID
+        );
+        state.stop_pipeline_workers().unwrap();
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

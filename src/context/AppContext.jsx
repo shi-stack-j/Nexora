@@ -805,8 +805,9 @@ export function AppProvider({ children }) {
         const finalEngine = resolved || nextEngine;
         setAsrEngineState(finalEngine);
         if (finalEngine === "sherpa_onnx_streaming") {
-          setActiveLanguageState("English");
-          setTranscriptionLanguage("en").catch(() => {});
+          const isHindiModel = streamingModelId === "indic-lekhan-hi";
+          setActiveLanguageState(isHindiModel ? "Hindi" : "English");
+          setTranscriptionLanguage(isHindiModel ? "hi" : "en").catch(() => {});
         }
         await refreshStreamingStatus(streamingModelId);
       } catch (err) {
@@ -884,15 +885,16 @@ export function AppProvider({ children }) {
       try {
         await Promise.race([initStreamingAsr(modelId), timeoutPromise]);
         const status = await refreshStreamingStatus(modelId);
-        if (!status?.engine_ready) {
+        if (!status?.engine_ready || status?.loaded_model_id !== modelId) {
           throw new Error(
-            "Streaming ASR engine did not report ready state after initialization.",
+            `Streaming ASR engine did not report ready state for "${modelId}" after initialization.`,
           );
         }
         const isHindiModel = modelId === "indic-lekhan-hi";
         setAsrEngineState("sherpa_onnx_streaming");
         setStreamingModelId(modelId);
         setActiveLanguageState(isHindiModel ? "Hindi" : "English");
+        await setTranscriptionLanguage(isHindiModel ? "hi" : "en").catch(() => {});
         await refreshModelStatus(selectedModel);
         setStreamingInitStage("ready");
         setTranscriptionStatus("ready");
@@ -1061,6 +1063,9 @@ export function AppProvider({ children }) {
           }
           if (st === "initializing") {
             setTranscriptionStatus("initializing");
+            setTranscriptionError(null);
+          } else if (st === "ready") {
+            setTranscriptionStatus("ready");
             setTranscriptionError(null);
           } else if (st === "running") {
             setTranscriptionActive(true);
@@ -1432,8 +1437,27 @@ export function AppProvider({ children }) {
   );
 
   const setActiveLanguage = useCallback(async (lang) => {
-    setActiveLanguageState(lang);
     const lower = lang.toLowerCase();
+    // Active session safety: never silently mutate streaming language/model
+    // selection underneath a running single-language streaming worker.
+    if (transcriptionActive && asrEngine === "sherpa_onnx_streaming") {
+      const targetStreamLang =
+        lower === "hindi" || lower === "hi"
+          ? "hi"
+          : lower === "english" || lower === "en"
+            ? "en"
+            : "whisper";
+      const currentStreamLang = streamingModelId === "indic-lekhan-hi" ? "hi" : "en";
+      if (targetStreamLang !== currentStreamLang) {
+        addToast({
+          tone: "warning",
+          title: "Stop transcription to switch language",
+          message: `Active streaming session is using ${currentStreamLang === "hi" ? "Hindi" : "English"}. Stop transcription before switching to ${lang}.`,
+        });
+        return;
+      }
+    }
+    setActiveLanguageState(lang);
     if (lower === "hinglish") {
       setSelectedModel("hinglish-swift-q5_1");
       if (!transcriptionActive && asrEngine !== "whisper") {
@@ -1455,7 +1479,7 @@ export function AppProvider({ children }) {
     } catch {
       // Ignore outside Tauri runtime; value will be passed when pipeline starts
     }
-  }, [asrEngine, refreshModelStatus, transcriptionActive]);
+  }, [addToast, asrEngine, refreshModelStatus, streamingModelId, transcriptionActive]);
 
   const setInitialPrompt = useCallback(async (prompt) => {
     setInitialPromptState(prompt);

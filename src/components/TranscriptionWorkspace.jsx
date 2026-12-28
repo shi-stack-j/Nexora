@@ -283,7 +283,9 @@ export function TranscriptionWorkspace() {
   const streamDownloading = streamDl?.status === "downloading";
   const streamDlFailed = streamDl?.status === "failed" || streamDl?.status === "cancelled";
   const streamDownloaded = Boolean(streamingStatus?.model_downloaded || streamEntry?.downloaded);
-  const streamEngineReady = Boolean(streamingStatus?.engine_ready);
+  const streamEngineReady = Boolean(
+    streamingStatus?.engine_ready && streamingStatus?.loaded_model_id === streamingModelId,
+  );
   const activeEngineReady = isStreamingMode ? streamEngineReady : engineReady;
   const streamHasPct = typeof streamDl?.percentage === "number" && !Number.isNaN(streamDl.percentage);
 
@@ -383,7 +385,9 @@ export function TranscriptionWorkspace() {
                     <HardDrive size={15} strokeWidth={1.9} aria-hidden="true" />
                     <span>
                       {!streamDownloaded
-                        ? "Streaming English Model Not Downloaded"
+                        ? isHindiStreaming
+                          ? "Streaming Hindi Model Not Downloaded"
+                          : "Streaming English Model Not Downloaded"
                         : streamEngineReady
                           ? `Streaming Ready — ${streamEntry?.display_name || streamingModelId}`
                           : `Streaming Model Downloaded — ${streamEntry?.display_name || streamingModelId}`}
@@ -393,7 +397,10 @@ export function TranscriptionWorkspace() {
                     </Badge>
                   </div>
                   <p className="model-panel__sub">
-                    {streamEntry?.description || "Streaming Zipformer INT8 English model."}
+                    {streamEntry?.description ||
+                      (isHindiStreaming
+                        ? "Streaming Hindi Zipformer INT8 model (Devanagari)."
+                        : "Streaming Zipformer INT8 English model.")}
                     {streamEntry?.accent_note && (
                       <>
                         <br />

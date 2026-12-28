@@ -1,6 +1,6 @@
 [package]
 name = "ai-desktop-copilot"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 description = "VeilCopilot — Your AI. Your Workspace. Your Control."
 authors = ["VeilCopilot"]
 edition = "2024"

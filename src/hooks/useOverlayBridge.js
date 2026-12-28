@@ -4,6 +4,7 @@ import {
   cancelLlmRequest,
   getAudioCaptureStatus,
   getOverlaySessionState,
+  getPipelineDiagnostics,
   getTranscript,
   listProviderCredentialStatuses,
   loadAppSettings,
@@ -30,6 +31,14 @@ import {
   mergeTranscriptSegment,
   normalizeTranscriptPayload,
 } from "../utils/transcriptState";
+import {
+  INITIAL_OVERLAY_TX_STATE,
+  applyPipelineDiagnosticsSnapshot,
+  applyStreamingInitEvent,
+  applyTranscriptionFinalizedEvent,
+  applyTranscriptionStatusEvent,
+  deriveLegacyTranscriptionState,
+} from "../utils/overlayTranscriptionState";
 
 function formatClock(date = new Date()) {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -101,9 +110,10 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
 
   // Real-time transcript & LLM state (shared live across main, live, and widget)
   const [transcripts, setTranscripts] = useState([]);
-  const [transcriptionError, setTranscriptionError] = useState(null);
-  const [transcriptionState, setTranscriptionState] = useState("stopped"); // initializing | running | finalizing | stopped | error
-  const [transcriptionInitStage, setTranscriptionInitStage] = useState(null);
+  const [txLifecycle, setTxLifecycle] = useState(INITIAL_OVERLAY_TX_STATE);
+  const transcriptionError = txLifecycle.error;
+  const transcriptionInitStage = txLifecycle.initStage;
+  const transcriptionState = deriveLegacyTranscriptionState(txLifecycle);
   const [providerConfig, setProviderConfig] = useState({
     provider: "freellmapi",
     base_url: "http://localhost:3001/v1",
@@ -223,6 +233,24 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
       })
       .catch(() => {});
 
+    const hydrateDiagnostics = () => {
+      getPipelineDiagnostics()
+        .then((diag) => {
+          if (!active || !diag) return;
+          setTxLifecycle((prev) => applyPipelineDiagnosticsSnapshot(prev, diag));
+        })
+        .catch(() => {});
+    };
+
+    hydrateDiagnostics();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        hydrateDiagnostics();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     const setupTxListeners = async () => {
       try {
         const stopSeg = await listen("transcription-segment", (event) => {
@@ -236,42 +264,22 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
         else stopSeg();
 
         const stopStatus = await listen("transcription-status", (event) => {
-          const st = event.payload?.state;
-          if (
-            active &&
-            (st === "initializing" ||
-              st === "running" ||
-              st === "finalizing" ||
-              st === "stopped" ||
-              st === "error")
-          ) {
-            setTranscriptionState(st);
-            if (st === "initializing" || st === "running") {
-              setTranscriptionError(null);
-            }
-          }
+          if (!active || !event.payload) return;
+          setTxLifecycle((prev) => applyTranscriptionStatusEvent(prev, event.payload));
         });
         if (active) unlisteners.push(stopStatus);
         else stopStatus();
 
         const stopInitStatus = await listen("streaming-init-status", (event) => {
-          const p = event.payload;
-          if (!active || !p?.stage) return;
-          setTranscriptionInitStage(p.stage);
-          if (p.stage === "failed" && p.error) {
-            setTranscriptionState("error");
-            setTranscriptionError(p.error);
-          } else if (p.stage !== "ready") {
-            setTranscriptionState("initializing");
-          }
+          if (!active || !event.payload?.stage) return;
+          setTxLifecycle((prev) => applyStreamingInitEvent(prev, event.payload));
         });
         if (active) unlisteners.push(stopInitStatus);
         else stopInitStatus();
 
         const stopFinal = await listen("transcription-finalized", () => {
           if (active) {
-            setTranscriptionState("stopped");
-            setTranscriptionInitStage(null);
+            setTxLifecycle((prev) => applyTranscriptionFinalizedEvent(prev));
           }
         });
         if (active) unlisteners.push(stopFinal);
@@ -279,7 +287,7 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
 
         const stopErr = await listen("transcription-error", (event) => {
           if (active && event.payload?.error) {
-            setTranscriptionError(event.payload.error);
+            setTxLifecycle((prev) => ({ ...prev, error: event.payload.error }));
           }
         });
         if (active) unlisteners.push(stopErr);
@@ -292,6 +300,7 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     setupTxListeners();
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       unlisteners.forEach((fn) => fn());
     };
   }, []);
@@ -573,7 +582,7 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
   const toggleSession = useCallback(async () => {
     setSessionBusy(true);
     setActionError(null);
-    setTranscriptionError(null);
+    setTxLifecycle((prev) => ({ ...prev, error: null }));
     try {
       const nextOverlay = await toggleSessionCapture();
       if (nextOverlay) setOverlayState(nextOverlay);
@@ -582,7 +591,7 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     } catch (err) {
       const msg = err?.message || String(err);
       setActionError(msg);
-      setTranscriptionError(msg);
+      setTxLifecycle((prev) => ({ ...prev, error: msg }));
     } finally {
       setSessionBusy(false);
     }
@@ -828,6 +837,11 @@ export function useOverlayBridge({ withAssistant = false } = {}) {
     transcriptionState,
     transcriptionInitStage,
     transcriptionError,
+    sessionState: txLifecycle.sessionState,
+    engineState: txLifecycle.engineState,
+    activeEngine: txLifecycle.activeEngine,
+    loadedModelId: txLifecycle.loadedModelId,
+    activeLanguage: txLifecycle.activeLanguage,
     messages,
     streaming,
     providerConfig,

@@ -43,13 +43,16 @@ export function FloatingWidget() {
     toggleMic,
     toggleSystemAudio,
     latestSegment,
-    transcriptionState,
+    engineState,
+    sessionState,
     transcriptionError,
   } = useOverlayBridge({ withAssistant: false });
 
   const dragHandlers = usePointerWindowDrag();
   const [elapsedLabel, setElapsedLabel] = useState(() => formatDuration(sessionStartedAtMs));
-  const isInitializing = !sessionActive && (sessionBusy || transcriptionState === "initializing");
+  const isInitializing = !sessionActive && (sessionBusy || engineState === "initializing");
+  const isFinalizing = sessionState === "finalizing";
+  const isError = engineState === "error" || sessionState === "error";
   const combinedError = actionError || transcriptionError;
 
   useEffect(() => {
@@ -138,7 +141,7 @@ export function FloatingWidget() {
         {/* Session Start / Active Timer Stop Pill (Cluely-style primary action) */}
         <button
           type="button"
-          disabled={sessionBusy || transcriptionState === "initializing"}
+          disabled={sessionBusy || engineState === "initializing"}
           onClick={toggleSession}
           className={`ow-session-btn ${sessionActive ? "ow-session-btn--active" : ""}`}
           title={
@@ -194,10 +197,7 @@ export function FloatingWidget() {
         </button>
       </div>
 
-      {(isInitializing ||
-        transcriptionState === "finalizing" ||
-        transcriptionState === "error" ||
-        latestSegment) && (
+      {(isInitializing || isFinalizing || isError || latestSegment) && (
         <div
           className="ow-preview"
           role="status"
@@ -207,7 +207,7 @@ export function FloatingWidget() {
         >
           <span
             className={`ow-preview__source ${
-              isInitializing || transcriptionState === "finalizing" || transcriptionState === "error"
+              isInitializing || isFinalizing || isError
                 ? ""
                 : latestSegment?.source === "microphone"
                   ? "ow-preview__source--mic"
@@ -216,9 +216,9 @@ export function FloatingWidget() {
           >
             {isInitializing
               ? "Starting"
-              : transcriptionState === "error"
+              : isError
                 ? "Error"
-                : transcriptionState === "finalizing"
+                : isFinalizing
                   ? "Finalizing"
                   : latestSegment && !latestSegment.is_final
                     ? "Live"
@@ -229,9 +229,9 @@ export function FloatingWidget() {
           <span className="ow-preview__text">
             {isInitializing ? (
               "Initializing speech engine…"
-            ) : transcriptionState === "error" ? (
+            ) : isError ? (
               combinedError || "Transcription failed to start."
-            ) : transcriptionState === "finalizing" ? (
+            ) : isFinalizing ? (
               "Finishing pending speech…"
             ) : latestSegment &&
               !latestSegment.is_final &&

@@ -962,6 +962,23 @@ impl AppState {
         }
     }
 
+    pub fn is_streaming_model_ready(&self, model_id: &str) -> bool {
+        let has_engine = self
+            .streaming_engine
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if !has_engine {
+            return false;
+        }
+        self.loaded_streaming_model_id
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .as_deref()
+            == Some(model_id)
+    }
+
     pub fn try_store_streaming_engine(
         &self,
         model_id: &str,
@@ -978,6 +995,8 @@ impl AppState {
                 if let Ok(mut active) = self.active_engine.lock() {
                     *active = AsrEngineKind::SherpaOnnxStreaming;
                 }
+                // Keep active_language synchronized with the loaded streaming model.
+                self.set_active_language(Some(streaming_language_for_model(model_id).to_string()));
                 Ok(())
             }
             PipelinePhase::Running | PipelinePhase::Stopping => Err(
@@ -1348,9 +1367,11 @@ pub fn get_pipeline_diagnostics_command(state: State<'_, AppState>) -> PipelineD
 #[tauri::command]
 pub fn set_transcription_language_command(
     state: State<'_, AppState>,
+    storage: State<'_, crate::storage::StorageState>,
     language: Option<String>,
 ) -> String {
-    state.set_active_language(language);
+    state.set_active_language(language.clone());
+    sync_streaming_model_on_language_change(&state, &storage, language.as_deref());
     let current = state.active_language.lock().ok().and_then(|g| g.clone());
     resolve_whisper_language_param(current.as_deref()).to_string()
 }
@@ -2456,11 +2477,9 @@ pub fn get_streaming_model_status_command(
         .lock()
         .ok()
         .and_then(|g| g.clone());
-    let engine_ready = state
-        .streaming_engine
-        .lock()
-        .map(|g| g.is_some())
-        .unwrap_or(false);
+    // Model-specific readiness: matches Whisper's `model_status` semantics.
+    // Still returns the actual `loaded_model_id` even when it differs from `id`.
+    let engine_ready = state.is_streaming_model_ready(&id);
     let whisper_engine_ready = state.engine.lock().map(|g| g.is_some()).unwrap_or(false);
     let active_engine = state
         .active_engine
@@ -2581,6 +2600,7 @@ where
             if let Ok(mut active) = state.active_engine.lock() {
                 *active = AsrEngineKind::SherpaOnnxStreaming;
             }
+            state.set_active_language(Some(streaming_language_for_model(model_id).to_string()));
             on_stage("ready", None);
             return Ok(());
         }
@@ -2686,6 +2706,99 @@ pub fn parse_engine_kind(raw: &str) -> Option<AsrEngineKind> {
     }
 }
 
+pub(crate) fn streaming_language_for_model(model_id: &str) -> &'static str {
+    if model_id.trim() == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID {
+        "hi"
+    } else {
+        "en"
+    }
+}
+
+pub(crate) fn resolve_language_for_engine_switch(
+    next: AsrEngineKind,
+    loaded_streaming_model_id: Option<&str>,
+    persisted_streaming_model: &str,
+) -> Option<&'static str> {
+    if next != AsrEngineKind::SherpaOnnxStreaming {
+        return None;
+    }
+    let persisted = persisted_streaming_model.trim();
+    if !persisted.is_empty() {
+        Some(streaming_language_for_model(persisted))
+    } else if let Some(loaded) = loaded_streaming_model_id {
+        Some(streaming_language_for_model(loaded))
+    } else {
+        Some("en")
+    }
+}
+
+/// Infers the effective request language when callers (Tray, Floating Widget,
+/// audio source toggles) invoke `ensure_selected_engine_ready` with `None`
+/// overrides. Respects the user's current `state_lang` and persisted streaming
+/// model instead of letting an older loaded streaming model override them.
+pub(crate) fn infer_effective_request_language(
+    requested_engine: Option<&str>,
+    requested_model: Option<&str>,
+    requested_language: Option<&str>,
+    state_engine: AsrEngineKind,
+    persisted_engine: &str,
+    persisted_streaming_model: &str,
+    persisted_language: &str,
+    streaming_loaded: Option<&str>,
+    whisper_loaded: Option<&str>,
+    state_lang: Option<&str>,
+) -> Option<String> {
+    if let Some(explicit) = requested_language.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(explicit.to_string());
+    }
+
+    let inferred_engine = requested_engine
+        .and_then(parse_engine_kind)
+        .or_else(|| {
+            if streaming_loaded.is_some() && state_engine == AsrEngineKind::SherpaOnnxStreaming {
+                Some(AsrEngineKind::SherpaOnnxStreaming)
+            } else if whisper_loaded.is_some() && state_engine == AsrEngineKind::Whisper {
+                Some(AsrEngineKind::Whisper)
+            } else {
+                parse_engine_kind(persisted_engine)
+            }
+        })
+        .unwrap_or(state_engine);
+
+    if inferred_engine == AsrEngineKind::SherpaOnnxStreaming {
+        if let Some(model) = requested_model.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(streaming_language_for_model(model).to_string());
+        }
+        if let Some(norm) = normalize_language(state_lang) {
+            return Some(norm.to_string());
+        }
+        if persisted_streaming_model.trim()
+            == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+        {
+            return Some("hi".to_string());
+        }
+        if streaming_loaded
+            == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
+        {
+            return Some("hi".to_string());
+        }
+        return Some("en".to_string());
+    }
+
+    state_lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = persisted_language.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .map(str::to_string)
+}
+
 /// Pure engine/model resolution shared by Assistant Panel, Floating Widget,
 /// Sidebar, and Settings. Falls back from streaming Zipformer to Whisper when
 /// the user explicitly selects Hindi or Hinglish (since Zipformer is English-only).
@@ -2722,18 +2835,19 @@ pub(crate) fn resolve_target_engine_and_model(
         .unwrap_or(state_engine);
 
     // Hinglish stays on Whisper (out of scope for Phase 2).
-    // For Hindi (`hi`/`hindi`), use streaming ONLY when the caller explicitly
-    // targets `indic-lekhan-hi` (never route Hindi into an English-only Zipformer).
+    // For Hindi (`hi`/`hindi`), use streaming ONLY when the caller targets
+    // `indic-lekhan-hi` explicitly or via the persisted streaming model selection
+    // (never route Hindi into an English-only Zipformer, and never let a stale
+    // loaded English model override a newly selected `indic-lekhan-hi`).
     let wants_hindi_streaming = matches!(language.as_str(), "hi" | "hindi")
         && (requested_model.map(str::trim).is_some_and(|m| {
             m == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
         }) || (requested_model.is_none()
-            && streaming_loaded_model
-                == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID))
+            && persisted_streaming_model.trim()
+                == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
             || (requested_model.is_none()
-                && streaming_loaded_model.is_none()
-                && persisted_streaming_model
-                    == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID));
+                && streaming_loaded_model
+                    == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)));
 
     if target_engine == AsrEngineKind::SherpaOnnxStreaming {
         if language == "hinglish"
@@ -2867,6 +2981,75 @@ where
     Ok((mic_ok, sys_ok, warnings))
 }
 
+/// Resolves the `streaming_model` to persist immediately when the user changes
+/// transcription language while `SherpaOnnxStreaming` is active.
+/// - `"hi"` / `"hindi"` -> `indic-lekhan-hi`
+/// - `"en"` / `"english"` -> preserves an existing non-Hindi English model ID
+///   (e.g., `zipformer-indian-en`, `zipformer-en-20M`), falling back to
+///   `DEFAULT_STREAMING_MODEL_ID` only when empty or `indic-lekhan-hi`.
+/// - Other engines (e.g., `Whisper`) or non-EN/HI languages (`"hinglish"`,
+///   `"auto"`, `None`) -> `None` (leaves `streaming_model` untouched).
+pub(crate) fn streaming_model_for_language_change(
+    active_engine: AsrEngineKind,
+    language: Option<&str>,
+    current_streaming_model: &str,
+) -> Option<String> {
+    if active_engine != AsrEngineKind::SherpaOnnxStreaming {
+        return None;
+    }
+    match normalize_language(language) {
+        Some("hi") => {
+            Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID.to_string())
+        }
+        Some("en") => {
+            let trimmed = current_streaming_model.trim();
+            if trimmed.is_empty()
+                || trimmed == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID
+            {
+                Some(DEFAULT_STREAMING_MODEL_ID.to_string())
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Immediately synchronizes persisted `streaming_model` when switching between
+/// English and Hindi while Sherpa-ONNX streaming is active and idle, closing
+/// the 300ms frontend settings-save debounce window for Floating Widget / Tray.
+pub(crate) fn sync_streaming_model_on_language_change(
+    state: &AppState,
+    storage: &crate::storage::StorageState,
+    language: Option<&str>,
+) {
+    if state.pipeline_phase() != PipelinePhase::Idle {
+        return;
+    }
+    let active_engine = state
+        .active_engine
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(AsrEngineKind::Whisper);
+    if active_engine != AsrEngineKind::SherpaOnnxStreaming {
+        return;
+    }
+    let current_streaming_model = storage
+        .stores()
+        .ok()
+        .and_then(|s| s.settings.load().ok())
+        .map(|r| r.settings.streaming_model)
+        .unwrap_or_default();
+    let Some(next_model) =
+        streaming_model_for_language_change(active_engine, language, &current_streaming_model)
+    else {
+        return;
+    };
+    if next_model != current_streaming_model.trim() {
+        persist_asr_setting(storage, None, Some(&next_model), None);
+    }
+}
+
 fn persist_asr_setting(
     storage: &crate::storage::StorageState,
     engine: Option<AsrEngineKind>,
@@ -2958,43 +3141,23 @@ pub async fn ensure_selected_engine_ready(
         .and_then(|g| g.clone());
     let state_lang = tx_state.active_language.lock().ok().and_then(|g| g.clone());
 
-    let effective_req_lang = requested_language.or_else(|| {
-        let inferred_engine = requested_engine
-            .and_then(parse_engine_kind)
-            .or_else(|| {
-                if streaming_loaded.is_some() && state_engine == AsrEngineKind::SherpaOnnxStreaming
-                {
-                    Some(AsrEngineKind::SherpaOnnxStreaming)
-                } else if whisper_loaded.is_some() && state_engine == AsrEngineKind::Whisper {
-                    Some(AsrEngineKind::Whisper)
-                } else {
-                    parse_engine_kind(&persisted.asr_engine)
-                }
-            })
-            .unwrap_or(state_engine);
-
-        if inferred_engine == AsrEngineKind::SherpaOnnxStreaming {
-            if streaming_loaded.as_deref()
-                == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
-                || (streaming_loaded.is_none()
-                    && persisted.streaming_model
-                        == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
-                || requested_model
-                    == Some(crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
-            {
-                Some("hi")
-            } else {
-                Some("en")
-            }
-        } else {
-            state_lang.as_deref().or(Some(persisted.language.as_str()))
-        }
-    });
+    let effective_req_lang = infer_effective_request_language(
+        requested_engine,
+        requested_model,
+        requested_language,
+        state_engine,
+        &persisted.asr_engine,
+        &persisted.streaming_model,
+        &persisted.language,
+        streaming_loaded.as_deref(),
+        whisper_loaded.as_deref(),
+        state_lang.as_deref(),
+    );
 
     let (target_engine, model_id, resolved_lang) = resolve_target_engine_and_model(
         requested_engine,
         requested_model,
-        effective_req_lang,
+        effective_req_lang.as_deref(),
         state_engine,
         &persisted.asr_engine,
         &persisted.streaming_model,
@@ -3015,16 +3178,13 @@ pub async fn ensure_selected_engine_ready(
 
     match target_engine {
         AsrEngineKind::SherpaOnnxStreaming => {
-            let already_ready = tx_state
-                .streaming_engine
-                .lock()
-                .map(|g| g.is_some())
-                .unwrap_or(false)
-                && streaming_loaded.as_deref() == Some(model_id.as_str());
+            let already_ready = tx_state.is_streaming_model_ready(&model_id);
             if already_ready {
                 if let Ok(mut active) = tx_state.active_engine.lock() {
                     *active = AsrEngineKind::SherpaOnnxStreaming;
                 }
+                tx_state
+                    .set_active_language(Some(streaming_language_for_model(&model_id).to_string()));
                 return Ok((target_engine, model_id, resolved_lang));
             }
 
@@ -3362,10 +3522,23 @@ pub async fn init_streaming_asr_for_app(
             .ok()
             .and_then(|g| g.clone());
         if already_loaded && loaded_id.as_deref() == Some(id.as_str()) {
+            let lang = streaming_language_for_model(&id).to_string();
             if let Ok(mut active) = state.active_engine.lock() {
                 *active = AsrEngineKind::SherpaOnnxStreaming;
             }
+            state.set_active_language(Some(lang.clone()));
             emit_stage("ready", None);
+            if state.pipeline_phase() == PipelinePhase::Idle {
+                let _ = app.emit(
+                    "transcription-status",
+                    json!({
+                        "state": "ready",
+                        "active_engine": AsrEngineKind::SherpaOnnxStreaming.as_str(),
+                        "model_id": id,
+                        "active_language": lang,
+                    }),
+                );
+            }
             return Ok(());
         }
     }
@@ -3489,6 +3662,17 @@ pub async fn init_streaming_asr_for_app(
         return Err(err);
     }
     emit_stage("ready", None);
+    if state.pipeline_phase() == PipelinePhase::Idle {
+        let _ = app.emit(
+            "transcription-status",
+            json!({
+                "state": "ready",
+                "active_engine": AsrEngineKind::SherpaOnnxStreaming.as_str(),
+                "model_id": id,
+                "active_language": streaming_language_for_model(&id),
+            }),
+        );
+    }
     Ok(())
 }
 
@@ -3533,15 +3717,20 @@ pub fn set_asr_engine_command(
         )
     })?;
     *state.active_engine.lock().map_err(|e| e.to_string())? = next;
-    if next == AsrEngineKind::SherpaOnnxStreaming {
-        let lang = state
-            .loaded_streaming_model_id
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .filter(|id| id == crate::transcription::streaming_models::HINDI_STREAMING_MODEL_ID)
-            .map(|_| "hi")
-            .unwrap_or("en");
+    let loaded_streaming = state
+        .loaded_streaming_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let persisted_streaming = storage
+        .stores()
+        .ok()
+        .and_then(|s| s.settings.load().ok())
+        .map(|r| r.settings.streaming_model)
+        .unwrap_or_default();
+    if let Some(lang) =
+        resolve_language_for_engine_switch(next, loaded_streaming.as_deref(), &persisted_streaming)
+    {
         state.set_active_language(Some(lang.to_string()));
     }
     persist_asr_setting(&storage, Some(next), None, None);
