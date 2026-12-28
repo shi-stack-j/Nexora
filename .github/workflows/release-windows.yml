@@ -65,7 +65,14 @@ jobs:
         run: |
           $extractedDir = "src-tauri/target/sherpa-onnx-prebuilt/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib"
           $libDir = Join-Path $extractedDir "lib"
-          $requiredFiles = @("sherpa-onnx-c-api.lib", "onnxruntime.lib", "sherpa-onnx-c-api.dll", "onnxruntime.dll")
+          $requiredFiles = @(
+            "sherpa-onnx-c-api.lib",
+            "onnxruntime.lib",
+            "sherpa-onnx-c-api.dll",
+            "sherpa-onnx-cxx-api.dll",
+            "onnxruntime.dll",
+            "onnxruntime_providers_shared.dll"
+          )
           $missing = @($requiredFiles | Where-Object {
             $p = Join-Path $libDir $_
             -not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0
@@ -85,14 +92,21 @@ jobs:
       - name: Verify Rust formatting
         run: cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
 
-      - name: Run Rust check
-        run: cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Prepare sherpa-onnx prebuilt runtime libraries
+        run: cargo check -p sherpa-onnx-sys --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
-      - name: Verify sherpa-onnx native libraries before linking
+      - name: Verify sherpa-onnx native libraries before check & linking
         shell: pwsh
         run: |
           $libDir = "src-tauri/target/sherpa-onnx-prebuilt/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib/lib"
-          $requiredFiles = @("sherpa-onnx-c-api.lib", "onnxruntime.lib", "sherpa-onnx-c-api.dll", "onnxruntime.dll")
+          $requiredFiles = @(
+            "sherpa-onnx-c-api.lib",
+            "onnxruntime.lib",
+            "sherpa-onnx-c-api.dll",
+            "sherpa-onnx-cxx-api.dll",
+            "onnxruntime.dll",
+            "onnxruntime_providers_shared.dll"
+          )
           foreach ($f in $requiredFiles) {
             $p = Join-Path $libDir $f
             if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
@@ -102,10 +116,13 @@ jobs:
               } else {
                 Write-Host "Directory does not exist: $libDir"
               }
-              throw "Missing or empty sherpa-onnx native library before linking: $p"
+              throw "Missing or empty sherpa-onnx native library before check & linking: $p"
             }
             Write-Host "  [OK] $p ($((Get-Item -LiteralPath $p).Length) bytes)"
           }
+
+      - name: Run Rust check
+        run: cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib --target x86_64-pc-windows-msvc
